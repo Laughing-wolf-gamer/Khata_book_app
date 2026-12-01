@@ -15,12 +15,13 @@
   "dependencies": {
     "@capacitor/android": "^7.6.11",
     "@capacitor/core": "^7.6.11",
-    "better-sqlite3": "^11.8.1",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "helmet": "^8.0.0"
+    "helmet": "^8.0.0",
+    "mongoose": "^9.13.1"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.6.11"
+    "@capacitor/cli": "^7.6.11",
+    "mongodb-memory-server": "^11.4.0"
   }
 }

@@ -1,10 +1,9 @@
 require('dotenv').config();
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
-const Database = require('better-sqlite3');
 const express = require('express');
+const mongoose = require('mongoose');
 const helmet = require('helmet');
 
 const SESSION_COOKIE = 'khata_session';
@@ -18,56 +17,59 @@ class HttpError extends Error {
   }
 }
 
-function createDatabase(dbPath) {
-  const resolvedPath = path.resolve(dbPath);
-  fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+function createModels(connection) {
+  const statusHistorySchema = new mongoose.Schema({
+    status: { type: String, enum: [...VALID_STATUSES], required: true },
+    changedAt: { type: Date, required: true }
+  }, { _id: false });
 
-  const db = new Database(resolvedPath);
-  db.pragma('foreign_keys = ON');
-  db.pragma('journal_mode = WAL');
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS subscribers (
-      id TEXT PRIMARY KEY,
-      code TEXT NOT NULL COLLATE NOCASE UNIQUE,
-      name TEXT NOT NULL,
-      investment_type TEXT NOT NULL,
-      pin_salt TEXT NOT NULL,
-      pin_hash TEXT NOT NULL,
-      active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-      created_at TEXT NOT NULL
-    );
+  const subscriberSchema = new mongoose.Schema({
+    code: { type: String, required: true, unique: true },
+    name: { type: String, required: true },
+    investmentType: { type: String, required: true },
+    pinSalt: { type: String, required: true, select: false },
+    pinHash: { type: String, required: true, select: false },
+    active: { type: Boolean, default: true, required: true },
+    createdAt: { type: Date, required: true }
+  }, { versionKey: false });
+  subscriberSchema.index({ name: 1 });
 
-    CREATE TABLE IF NOT EXISTS ledger_entries (
-      id TEXT PRIMARY KEY,
-      request_id TEXT NOT NULL UNIQUE,
-      subscriber_id TEXT NOT NULL REFERENCES subscribers(id),
-      entry_date TEXT NOT NULL,
-      amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
-      note TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL
-    );
+  const entrySchema = new mongoose.Schema({
+    requestId: { type: String, required: true, unique: true },
+    subscriberId: { type: mongoose.Schema.Types.ObjectId, ref: 'KhataSubscriber', required: true },
+    entryDate: { type: String, required: true },
+    amountCents: { type: Number, required: true, min: 1 },
+    note: { type: String, default: '' },
+    createdAt: { type: Date, required: true },
+    statusHistory: { type: [statusHistorySchema], required: true }
+  }, { versionKey: false });
+  entrySchema.index({ subscriberId: 1, entryDate: -1, createdAt: -1 });
 
-    CREATE TABLE IF NOT EXISTS entry_status_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      entry_id TEXT NOT NULL REFERENCES ledger_entries(id),
-      status TEXT NOT NULL CHECK (status IN ('Collected', 'Submitted', 'Voided')),
-      changed_at TEXT NOT NULL
-    );
+  const sessionSchema = new mongoose.Schema({
+    tokenHash: { type: String, required: true, unique: true },
+    role: { type: String, enum: ['agent', 'subscriber'], required: true },
+    subscriberId: { type: mongoose.Schema.Types.ObjectId, ref: 'KhataSubscriber', default: null },
+    expiresAt: { type: Date, required: true },
+    createdAt: { type: Date, required: true }
+  }, { versionKey: false });
+  sessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
-    CREATE INDEX IF NOT EXISTS ledger_entries_subscriber_date
-      ON ledger_entries(subscriber_id, entry_date DESC);
-    CREATE INDEX IF NOT EXISTS entry_status_events_latest
-      ON entry_status_events(entry_id, id DESC);
+  return {
+    Subscriber: connection.models.KhataSubscriber ||
+      connection.model('KhataSubscriber', subscriberSchema),
+    LedgerEntry: connection.models.KhataLedgerEntry ||
+      connection.model('KhataLedgerEntry', entrySchema),
+    Session: connection.models.KhataSession ||
+      connection.model('KhataSession', sessionSchema)
+  };
+}
 
-    CREATE TABLE IF NOT EXISTS sessions (
-      token_hash TEXT PRIMARY KEY,
-      role TEXT NOT NULL CHECK (role IN ('agent', 'subscriber')),
-      subscriber_id TEXT REFERENCES subscribers(id),
-      expires_at INTEGER NOT NULL,
-      created_at TEXT NOT NULL
-    );
-  `);
-  return db;
+async function connectDatabase(uri) {
+  if (!uri || !/^mongodb(?:\+srv)?:\/\//i.test(uri)) {
+    throw new Error('Set MONGODB_URI to a valid MongoDB connection string before starting the app.');
+  }
+  await mongoose.connect(uri, { serverSelectionTimeoutMS: 15000 });
+  return mongoose.connection;
 }
 
 function hashPin(pin, salt) {
@@ -98,6 +100,12 @@ function parseCookies(header) {
     }
   }
   return cookies;
+}
+
+function sessionToken(request) {
+  const authorization = request.get('authorization') || '';
+  const bearer = /^Bearer ([A-Za-z0-9_-]{40,60})$/.exec(authorization);
+  return bearer ? bearer[1] : parseCookies(request.get('cookie'))[SESSION_COOKIE];
 }
 
 function setSessionCookie(response, token, secure) {
@@ -139,12 +147,16 @@ function validDate(value) {
 
 function safeSubscriber(row) {
   return {
-    id: row.id,
+    id: String(row._id),
     code: row.code,
     name: row.name,
-    investmentType: row.investment_type,
+    investmentType: row.investmentType,
     active: Boolean(row.active)
   };
+}
+
+function asyncRoute(handler) {
+  return (request, response, next) => Promise.resolve(handler(request, response, next)).catch(next);
 }
 
 function createApp(options = {}) {
@@ -154,7 +166,8 @@ function createApp(options = {}) {
     throw new Error('Set ADMIN_PASSWORD to a unique password of at least 12 characters before starting the app.');
   }
 
-  const db = options.db || createDatabase(options.dbPath || process.env.DB_PATH || './data/khata.sqlite');
+  const connection = options.connection || mongoose.connection;
+  const models = createModels(connection);
   const secureCookies = options.secureCookies == null
     ? process.env.NODE_ENV === 'production'
     : Boolean(options.secureCookies);
@@ -222,33 +235,28 @@ function createApp(options = {}) {
     next();
   });
 
-  function requireAuth(request, response, next) {
-    const authorization = request.get('authorization') || '';
-    const bearer = /^Bearer ([A-Za-z0-9_-]{40,60})$/.exec(authorization);
-    const token = bearer ? bearer[1] : parseCookies(request.get('cookie'))[SESSION_COOKIE];
+  const requireAuth = asyncRoute(async (request, response, next) => {
+    const token = sessionToken(request);
     if (!token || !/^[A-Za-z0-9_-]{40,60}$/.test(token)) {
-      return next(new HttpError(401, 'Please sign in to continue.'));
+      throw new HttpError(401, 'Please sign in to continue.');
     }
 
     const tokenHash = hashToken(token);
-    const session = db.prepare(`
-      SELECT sessions.role, sessions.subscriber_id, sessions.expires_at,
-             subscribers.active AS subscriber_active
-      FROM sessions
-      LEFT JOIN subscribers ON subscribers.id = sessions.subscriber_id
-      WHERE sessions.token_hash = ?
-    `).get(tokenHash);
+    const session = await models.Session.findOne({ tokenHash }).lean();
+    const subscriber = session && session.role === 'subscriber'
+      ? await models.Subscriber.findOne({ _id: session.subscriberId, active: true }).select('_id').lean()
+      : null;
 
-    if (!session || session.expires_at <= Date.now() ||
-        (session.role === 'subscriber' && !session.subscriber_active)) {
-      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    if (!session || session.expiresAt.getTime() <= Date.now() ||
+        (session.role === 'subscriber' && !subscriber)) {
+      await models.Session.deleteOne({ tokenHash });
       clearSessionCookie(response, secureCookies);
-      return next(new HttpError(401, 'Your session expired. Please sign in again.'));
+      throw new HttpError(401, 'Your session expired. Please sign in again.');
     }
 
-    request.auth = { role: session.role, subscriberId: session.subscriber_id, tokenHash };
+    request.auth = { role: session.role, subscriberId: session.subscriberId, tokenHash };
     next();
-  }
+  });
 
   function requireAgent(request, response, next) {
     if (request.auth.role !== 'agent') {
@@ -264,233 +272,247 @@ function createApp(options = {}) {
     next();
   }
 
-  function getEntryRows(whereSql = '', parameters = []) {
-    return db.prepare(`
-      SELECT entries.id, entries.subscriber_id, entries.entry_date, entries.amount_cents,
-             entries.note, entries.created_at,
-             (SELECT status FROM entry_status_events
-              WHERE entry_id = entries.id ORDER BY id DESC LIMIT 1) AS status
-      FROM ledger_entries AS entries
-      ${whereSql}
-      ORDER BY entries.entry_date DESC, entries.created_at DESC
-    `).all(...parameters);
+  async function getEntryRows(filter = {}) {
+    const rows = await models.LedgerEntry.find(filter)
+      .sort({ entryDate: -1, createdAt: -1 })
+      .lean();
+    return rows.map((row) => {
+      const latestStatus = row.statusHistory[row.statusHistory.length - 1];
+      return {
+        id: String(row._id),
+        subscriberId: String(row.subscriberId),
+        entryDate: row.entryDate,
+        amountCents: row.amountCents,
+        note: row.note,
+        createdAt: row.createdAt,
+        status: latestStatus ? latestStatus.status : 'Collected'
+      };
+    });
   }
 
-  app.post('/api/login', (request, response, next) => {
-    try {
-      const ip = request.ip || 'unknown';
-      const now = Date.now();
-      const attempts = loginAttempts.get(ip);
-      if (attempts && attempts.expiresAt <= now) loginAttempts.delete(ip);
-      const activeAttempts = loginAttempts.get(ip);
-      if (activeAttempts && activeAttempts.count >= 10) {
-        throw new HttpError(429, 'Too many sign-in attempts. Try again in 15 minutes.');
-      }
-
-      const body = request.body || {};
-      let role;
-      let subscriberId = null;
-      let validCredentials = false;
-
-      if (body.role === 'agent') {
-        role = 'agent';
-        validCredentials = constantTimeEqual(body.username || '', adminUsername) &&
-          constantTimeEqual(body.password || '', adminPassword);
-      } else if (body.role === 'subscriber') {
-        role = 'subscriber';
-        const code = String(body.code || '').trim().toUpperCase();
-        const pin = String(body.pin || '');
-        const subscriber = db.prepare(
-          'SELECT id, pin_salt, pin_hash, active FROM subscribers WHERE code = ?'
-        ).get(code);
-        if (subscriber && subscriber.active && /^\d{6,12}$/.test(pin)) {
-          validCredentials = constantTimeEqual(hashPin(pin, subscriber.pin_salt), subscriber.pin_hash);
-          if (validCredentials) subscriberId = subscriber.id;
-        }
-      } else {
-        throw new HttpError(400, 'Choose agent or subscriber sign-in.');
-      }
-
-      if (!validCredentials) {
-        const previous = loginAttempts.get(ip);
-        loginAttempts.set(ip, {
-          count: (previous && previous.expiresAt > now ? previous.count : 0) + 1,
-          expiresAt: now + 15 * 60 * 1000
-        });
-        throw new HttpError(401, 'Invalid sign-in details.');
-      }
-
-      loginAttempts.delete(ip);
-      const token = crypto.randomBytes(32).toString('base64url');
-      db.prepare(
-        'INSERT INTO sessions (token_hash, role, subscriber_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)'
-      ).run(hashToken(token), role, subscriberId, now + SESSION_SECONDS * 1000, new Date(now).toISOString());
-      if (body.client === 'android') {
-        response.json({ role, sessionToken: token });
-      } else {
-        setSessionCookie(response, token, secureCookies);
-        response.json({ role });
-      }
-    } catch (error) {
-      next(error);
+  app.post('/api/login', asyncRoute(async (request, response) => {
+    const ip = request.ip || 'unknown';
+    const now = Date.now();
+    const attempts = loginAttempts.get(ip);
+    if (attempts && attempts.expiresAt <= now) loginAttempts.delete(ip);
+    const activeAttempts = loginAttempts.get(ip);
+    if (activeAttempts && activeAttempts.count >= 10) {
+      throw new HttpError(429, 'Too many sign-in attempts. Try again in 15 minutes.');
     }
-  });
 
-  app.post('/api/logout', requireAuth, (request, response) => {
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(request.auth.tokenHash);
+    const body = request.body || {};
+    let role;
+    let subscriberId = null;
+    let validCredentials = false;
+
+    if (body.role === 'agent') {
+      role = 'agent';
+      validCredentials = constantTimeEqual(body.username || '', adminUsername) &&
+        constantTimeEqual(body.password || '', adminPassword);
+    } else if (body.role === 'subscriber') {
+      role = 'subscriber';
+      const code = String(body.code || '').trim().toUpperCase();
+      const pin = String(body.pin || '');
+      const subscriber = await models.Subscriber.findOne({ code }).select('+pinSalt +pinHash');
+      if (subscriber && subscriber.active && /^\d{6,12}$/.test(pin)) {
+        validCredentials = constantTimeEqual(hashPin(pin, subscriber.pinSalt), subscriber.pinHash);
+        if (validCredentials) subscriberId = subscriber._id;
+      }
+    } else {
+      throw new HttpError(400, 'Choose agent or subscriber sign-in.');
+    }
+
+    if (!validCredentials) {
+      const previous = loginAttempts.get(ip);
+      loginAttempts.set(ip, {
+        count: (previous && previous.expiresAt > now ? previous.count : 0) + 1,
+        expiresAt: now + 15 * 60 * 1000
+      });
+      throw new HttpError(401, 'Invalid sign-in details.');
+    }
+
+    loginAttempts.delete(ip);
+    const token = crypto.randomBytes(32).toString('base64url');
+    await models.Session.create({
+      tokenHash: hashToken(token),
+      role,
+      subscriberId,
+      expiresAt: new Date(now + SESSION_SECONDS * 1000),
+      createdAt: new Date(now)
+    });
+    if (body.client === 'android') {
+      return response.json({ role, sessionToken: token });
+    }
+    setSessionCookie(response, token, secureCookies);
+    response.json({ role });
+  }));
+
+  app.post('/api/logout', requireAuth, asyncRoute(async (request, response) => {
+    await models.Session.deleteOne({ tokenHash: request.auth.tokenHash });
     clearSessionCookie(response, secureCookies);
     response.json({ ok: true });
-  });
+  }));
 
-  app.get('/api/session', (request, response) => {
-    const authorization = request.get('authorization') || '';
-    const bearer = /^Bearer ([A-Za-z0-9_-]{40,60})$/.exec(authorization);
-    const token = bearer ? bearer[1] : parseCookies(request.get('cookie'))[SESSION_COOKIE];
+  app.get('/api/session', asyncRoute(async (request, response) => {
+    const token = sessionToken(request);
     if (!token || !/^[A-Za-z0-9_-]{40,60}$/.test(token)) {
       return response.json({ role: null });
     }
 
     const tokenHash = hashToken(token);
-    const session = db.prepare(`
-      SELECT sessions.role, sessions.expires_at, subscribers.active AS subscriber_active
-      FROM sessions
-      LEFT JOIN subscribers ON subscribers.id = sessions.subscriber_id
-      WHERE sessions.token_hash = ?
-    `).get(tokenHash);
-    if (!session || session.expires_at <= Date.now() ||
-        (session.role === 'subscriber' && !session.subscriber_active)) {
-      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    const session = await models.Session.findOne({ tokenHash }).lean();
+    const subscriber = session && session.role === 'subscriber'
+      ? await models.Subscriber.findOne({ _id: session.subscriberId, active: true }).select('_id').lean()
+      : null;
+    if (!session || session.expiresAt.getTime() <= Date.now() ||
+        (session.role === 'subscriber' && !subscriber)) {
+      await models.Session.deleteOne({ tokenHash });
       clearSessionCookie(response, secureCookies);
       return response.json({ role: null });
     }
     response.json({ role: session.role });
-  });
+  }));
 
-  app.get('/api/me', requireAuth, (request, response, next) => {
+  app.get('/api/me', requireAuth, asyncRoute(async (request, response, next) => {
     if (request.auth.role === 'agent') return response.json({ role: 'agent' });
-    const subscriber = db.prepare('SELECT * FROM subscribers WHERE id = ?').get(request.auth.subscriberId);
-    if (!subscriber || !subscriber.active) return next(new HttpError(401, 'This subscriber account is inactive.'));
-    const entries = getEntryRows('WHERE entries.subscriber_id = ?', [subscriber.id]);
-    const balanceCents = entries.reduce((sum, entry) => sum + (entry.status === 'Submitted' ? entry.amount_cents : 0), 0);
+    const subscriber = await models.Subscriber.findById(request.auth.subscriberId).lean();
+    if (!subscriber || !subscriber.active) {
+      return next(new HttpError(401, 'This subscriber account is inactive.'));
+    }
+    const entries = await getEntryRows({ subscriberId: subscriber._id });
+    const balanceCents = entries.reduce(
+      (sum, entry) => sum + (entry.status === 'Submitted' ? entry.amountCents : 0),
+      0
+    );
     response.json({
       role: 'subscriber',
       subscriber: safeSubscriber(subscriber),
       balanceCents,
       entries: entries.map((entry) => ({
         id: entry.id,
-        date: entry.entry_date,
-        amountCents: entry.amount_cents,
+        date: entry.entryDate,
+        amountCents: entry.amountCents,
         note: entry.note,
-        status: entry.status || 'Collected'
+        status: entry.status
       }))
     });
-  });
+  }));
 
-  app.get('/api/admin/dashboard', requireAuth, requireAgent, (request, response) => {
-    const subscribers = db.prepare('SELECT * FROM subscribers ORDER BY name COLLATE NOCASE').all();
-    const entries = getEntryRows();
+  app.get('/api/admin/dashboard', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    const [subscribers, entries] = await Promise.all([
+      models.Subscriber.find().sort({ name: 1 }).lean(),
+      getEntryRows()
+    ]);
+    const subscriberById = new Map(subscribers.map((subscriber) => [String(subscriber._id), subscriber]));
     const transactions = entries.map((entry) => {
-      const subscriber = subscribers.find((item) => item.id === entry.subscriber_id);
+      const subscriber = subscriberById.get(entry.subscriberId);
       return {
         id: entry.id,
-        subscriberId: entry.subscriber_id,
+        subscriberId: entry.subscriberId,
         subscriberName: subscriber ? subscriber.name : 'Unknown subscriber',
         subscriberCode: subscriber ? subscriber.code : '',
-        date: entry.entry_date,
-        amountCents: entry.amount_cents,
+        date: entry.entryDate,
+        amountCents: entry.amountCents,
         note: entry.note,
-        status: entry.status || 'Collected'
+        status: entry.status
       };
     });
     response.json({
       subscribers: subscribers.map(safeSubscriber),
       transactions,
-      submittedCents: transactions.reduce((sum, entry) => sum + (entry.status === 'Submitted' ? entry.amountCents : 0), 0),
-      awaitingCents: transactions.reduce((sum, entry) => sum + (entry.status === 'Collected' ? entry.amountCents : 0), 0)
+      submittedCents: transactions.reduce(
+        (sum, entry) => sum + (entry.status === 'Submitted' ? entry.amountCents : 0),
+        0
+      ),
+      awaitingCents: transactions.reduce(
+        (sum, entry) => sum + (entry.status === 'Collected' ? entry.amountCents : 0),
+        0
+      )
     });
-  });
+  }));
 
-  app.post('/api/admin/subscribers', requireAuth, requireAgent, (request, response, next) => {
-    try {
-      const body = request.body || {};
-      const name = String(body.name || '').trim();
-      const code = String(body.code || '').trim().toUpperCase();
-      const investmentType = String(body.investmentType || '').trim();
-      const pin = String(body.pin || '');
-      if (!name || name.length > 100) throw new HttpError(400, 'Name is required (100 characters maximum).');
-      if (!/^[A-Z0-9-]{4,24}$/.test(code)) throw new HttpError(400, 'Code must be 4-24 letters, numbers, or hyphens.');
-      if (!investmentType || investmentType.length > 80) throw new HttpError(400, 'Investment type is required (80 characters maximum).');
-      if (!/^\d{6,12}$/.test(pin)) throw new HttpError(400, 'PIN must contain 6-12 digits.');
-      if (db.prepare('SELECT 1 FROM subscribers WHERE code = ?').get(code)) {
-        throw new HttpError(409, 'That subscriber code is already in use.');
-      }
-
-      const id = crypto.randomUUID();
-      const salt = crypto.randomBytes(16).toString('hex');
-      const pinHash = hashPin(pin, salt);
-      const createdAt = new Date().toISOString();
-      db.prepare(`
-        INSERT INTO subscribers (id, code, name, investment_type, pin_salt, pin_hash, active, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-      `).run(id, code, name, investmentType, salt, pinHash, createdAt);
-      response.status(201).json({ subscriber: safeSubscriber({ id, code, name, investment_type: investmentType, active: 1 }) });
-    } catch (error) {
-      next(error);
+  app.post('/api/admin/subscribers', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    const body = request.body || {};
+    const name = String(body.name || '').trim();
+    const code = String(body.code || '').trim().toUpperCase();
+    const investmentType = String(body.investmentType || '').trim();
+    const pin = String(body.pin || '');
+    if (!name || name.length > 100) throw new HttpError(400, 'Name is required (100 characters maximum).');
+    if (!/^[A-Z0-9-]{4,24}$/.test(code)) throw new HttpError(400, 'Code must be 4-24 letters, numbers, or hyphens.');
+    if (!investmentType || investmentType.length > 80) throw new HttpError(400, 'Investment type is required (80 characters maximum).');
+    if (!/^\d{6,12}$/.test(pin)) throw new HttpError(400, 'PIN must contain 6-12 digits.');
+    if (await models.Subscriber.exists({ code })) {
+      throw new HttpError(409, 'That subscriber code is already in use.');
     }
-  });
 
-  app.post('/api/admin/entries', requireAuth, requireAgent, (request, response, next) => {
-    try {
-      const body = request.body || {};
-      const subscriberId = String(body.subscriberId || '');
-      const requestId = String(body.requestId || '');
-      const date = body.date;
-      const note = String(body.note || '').trim();
-      if (!/^[A-Za-z0-9-]{12,64}$/.test(requestId)) throw new HttpError(400, 'Refresh the page and try again.');
-      if (!validDate(date)) throw new HttpError(400, 'Choose a valid transaction date.');
-      if (note.length > 200) throw new HttpError(400, 'Note must be 200 characters or fewer.');
-      const amountCents = parseAmountToCents(body.amount);
-      const status = String(body.status || '');
-      if (status !== 'Collected' && status !== 'Submitted') {
-        throw new HttpError(400, 'Choose Collected or Submitted as the status.');
-      }
-      const subscriber = db.prepare('SELECT id FROM subscribers WHERE id = ? AND active = 1').get(subscriberId);
-      if (!subscriber) throw new HttpError(400, 'Choose an active subscriber.');
+    const salt = crypto.randomBytes(16).toString('hex');
+    const subscriber = await models.Subscriber.create({
+      code,
+      name,
+      investmentType,
+      pinSalt: salt,
+      pinHash: hashPin(pin, salt),
+      active: true,
+      createdAt: new Date()
+    });
+    response.status(201).json({ subscriber: safeSubscriber(subscriber) });
+  }));
 
-      const existing = db.prepare('SELECT id FROM ledger_entries WHERE request_id = ?').get(requestId);
-      if (existing) return response.json({ ok: true, id: existing.id });
-
-      const id = crypto.randomUUID();
-      const createdAt = new Date().toISOString();
-      db.transaction(() => {
-        db.prepare(`
-          INSERT INTO ledger_entries (id, request_id, subscriber_id, entry_date, amount_cents, note, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(id, requestId, subscriberId, date, amountCents, note, createdAt);
-        db.prepare(
-          'INSERT INTO entry_status_events (entry_id, status, changed_at) VALUES (?, ?, ?)'
-        ).run(id, status, createdAt);
-      })();
-      response.status(201).json({ ok: true, id });
-    } catch (error) {
-      next(error);
+  app.post('/api/admin/entries', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    const body = request.body || {};
+    const subscriberId = String(body.subscriberId || '');
+    const requestId = String(body.requestId || '');
+    const date = body.date;
+    const note = String(body.note || '').trim();
+    if (!/^[A-Za-z0-9-]{12,64}$/.test(requestId)) throw new HttpError(400, 'Refresh the page and try again.');
+    if (!validDate(date)) throw new HttpError(400, 'Choose a valid transaction date.');
+    if (note.length > 200) throw new HttpError(400, 'Note must be 200 characters or fewer.');
+    const amountCents = parseAmountToCents(body.amount);
+    const status = String(body.status || '');
+    if (status !== 'Collected' && status !== 'Submitted') {
+      throw new HttpError(400, 'Choose Collected or Submitted as the status.');
     }
-  });
-
-  app.patch('/api/admin/entries/:id/status', requireAuth, requireAgent, (request, response, next) => {
-    try {
-      const status = String((request.body || {}).status || '');
-      if (!VALID_STATUSES.has(status)) throw new HttpError(400, 'Choose a valid status.');
-      const entry = db.prepare('SELECT id FROM ledger_entries WHERE id = ?').get(request.params.id);
-      if (!entry) throw new HttpError(404, 'Contribution was not found.');
-      db.prepare(
-        'INSERT INTO entry_status_events (entry_id, status, changed_at) VALUES (?, ?, ?)'
-      ).run(entry.id, status, new Date().toISOString());
-      response.json({ ok: true });
-    } catch (error) {
-      next(error);
+    if (!mongoose.isValidObjectId(subscriberId) ||
+        !await models.Subscriber.exists({ _id: subscriberId, active: true })) {
+      throw new HttpError(400, 'Choose an active subscriber.');
     }
-  });
+
+    const existing = await models.LedgerEntry.findOne({ requestId }).select('_id').lean();
+    if (existing) return response.json({ ok: true, id: String(existing._id) });
+
+    const createdAt = new Date();
+    try {
+      const entry = await models.LedgerEntry.create({
+        requestId,
+        subscriberId,
+        entryDate: date,
+        amountCents,
+        note,
+        createdAt,
+        statusHistory: [{ status, changedAt: createdAt }]
+      });
+      response.status(201).json({ ok: true, id: String(entry._id) });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      const duplicate = await models.LedgerEntry.findOne({ requestId }).select('_id').lean();
+      if (!duplicate) throw error;
+      response.json({ ok: true, id: String(duplicate._id) });
+    }
+  }));
+
+  app.patch('/api/admin/entries/:id/status', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    const status = String((request.body || {}).status || '');
+    if (!VALID_STATUSES.has(status)) throw new HttpError(400, 'Choose a valid status.');
+    if (!mongoose.isValidObjectId(request.params.id)) {
+      throw new HttpError(404, 'Contribution was not found.');
+    }
+    const result = await models.LedgerEntry.updateOne(
+      { _id: request.params.id },
+      { $push: { statusHistory: { status, changedAt: new Date() } } }
+    );
+    if (!result.matchedCount) throw new HttpError(404, 'Contribution was not found.');
+    response.json({ ok: true });
+  }));
 
   app.use(express.static(path.join(__dirname, 'public'), {
     index: 'index.html',
@@ -507,28 +529,40 @@ function createApp(options = {}) {
     if (error instanceof SyntaxError && Object.prototype.hasOwnProperty.call(error, 'body')) {
       return response.status(400).json({ error: 'Request body must be valid JSON.' });
     }
-    const status = Number.isInteger(error.status) ? error.status : 500;
+    const status = Number.isInteger(error.status)
+      ? error.status
+      : error.code === 11000
+      ? 409
+      : 500;
     if (status >= 500) console.error(error);
     response.status(status).json({
-      error: status >= 500 ? 'Something went wrong. Please try again.' : error.message
+      error: status >= 500
+        ? 'Something went wrong. Please try again.'
+        : error.code === 11000
+        ? 'That subscriber code is already in use.'
+        : error.message
     });
   });
 
-  app.locals.db = db;
+  app.locals.models = models;
+  app.locals.connection = connection;
   return app;
 }
 
 if (require.main === module) {
-  try {
-    const app = createApp();
-    const port = Number(process.env.PORT || 3000);
-    app.listen(port, '0.0.0.0', () => {
-      console.log(`Khata Ledger is running on port ${port}`);
+  connectDatabase(process.env.MONGODB_URI)
+    .then(async () => {
+      const app = createApp();
+      await Promise.all(Object.values(app.locals.models).map((model) => model.init()));
+      const port = Number(process.env.PORT || 3000);
+      app.listen(port, '0.0.0.0', () => {
+        console.log(`Khata Ledger is running on port ${port}`);
+      });
+    })
+    .catch((error) => {
+      console.error(error.message);
+      process.exitCode = 1;
     });
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 1;
-  }
 }
 
-module.exports = { createApp, createDatabase };
+module.exports = { createApp, createModels, connectDatabase };

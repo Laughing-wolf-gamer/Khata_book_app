@@ -1,28 +1,29 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
-const path = require('node:path');
 const test = require('node:test');
+const mongoose = require('mongoose');
+const { MongoMemoryServer } = require('mongodb-memory-server');
 const { createApp } = require('../server');
 
 test('agent manages ledger entries and subscribers can only read their own', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'khata-ledger-'));
+  const mongo = await MongoMemoryServer.create();
+  const connection = await mongoose.createConnection(mongo.getUri()).asPromise();
   const app = createApp({
-    dbPath: path.join(directory, 'ledger.sqlite'),
+    connection,
     adminUsername: 'agent',
     adminPassword: 'a-strong-test-password',
     secureCookies: false
   });
-  const server = http.createServer(app);
+  await Promise.all(Object.values(app.locals.models).map((model) => model.init()));
 
+  const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   t.after(async () => {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    app.locals.db.close();
-    fs.rmSync(directory, { recursive: true, force: true });
+    await connection.close();
+    await mongo.stop();
   });
 
   async function request(url, options = {}) {
