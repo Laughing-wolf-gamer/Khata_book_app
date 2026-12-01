@@ -18,7 +18,8 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "helmet": "^8.0.0",
-    "mongoose": "^9.13.1"
+    "mongoose": "^9.13.1",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@capacitor/cli": "^7.6.11",

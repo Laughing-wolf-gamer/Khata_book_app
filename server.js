@@ -5,10 +5,12 @@ const path = require('node:path');
 const express = require('express');
 const mongoose = require('mongoose');
 const helmet = require('helmet');
+const QRCode = require('qrcode');
 
 const SESSION_COOKIE = 'khata_session';
 const SESSION_SECONDS = 7 * 24 * 60 * 60;
-const VALID_STATUSES = new Set(['Collected', 'Submitted', 'Voided']);
+const VALID_STATUSES = new Set(['Collected', 'Submitted', 'Voided', 'PaymentReported']);
+const ACCOUNT_ROLES = new Set(['subscriber', 'collector']);
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -24,30 +26,38 @@ function createModels(connection) {
   }, { _id: false });
 
   const subscriberSchema = new mongoose.Schema({
+    role: { type: String, enum: [...ACCOUNT_ROLES], default: 'subscriber', required: true },
     code: { type: String, required: true, unique: true },
     name: { type: String, required: true },
-    investmentType: { type: String, required: true },
-    pinSalt: { type: String, required: true, select: false },
-    pinHash: { type: String, required: true, select: false },
+    investmentType: { type: String, default: '' },
+    pinSalt: { type: String, select: false },
+    pinHash: { type: String, select: false },
+    collectorId: { type: mongoose.Schema.Types.ObjectId, ref: 'KhataSubscriber', default: null },
     active: { type: Boolean, default: true, required: true },
     createdAt: { type: Date, required: true }
   }, { versionKey: false });
-  subscriberSchema.index({ name: 1 });
+  subscriberSchema.index({ role: 1, name: 1 });
+  subscriberSchema.index({ collectorId: 1, role: 1, active: 1 });
 
   const entrySchema = new mongoose.Schema({
     requestId: { type: String, required: true, unique: true },
     subscriberId: { type: mongoose.Schema.Types.ObjectId, ref: 'KhataSubscriber', required: true },
+    collectorId: { type: mongoose.Schema.Types.ObjectId, ref: 'KhataSubscriber', default: null },
+    source: { type: String, enum: ['agent', 'collector', 'upi'], default: 'agent', required: true },
     entryDate: { type: String, required: true },
     amountCents: { type: Number, required: true, min: 1 },
     note: { type: String, default: '' },
+    paymentReference: { type: String, default: '' },
     createdAt: { type: Date, required: true },
-    statusHistory: { type: [statusHistorySchema], required: true }
+    statusHistory: { type: [statusHistorySchema], required: true },
+    deletedAt: { type: Date, default: null }
   }, { versionKey: false });
   entrySchema.index({ subscriberId: 1, entryDate: -1, createdAt: -1 });
+  entrySchema.index({ collectorId: 1, entryDate: -1, createdAt: -1 });
 
   const sessionSchema = new mongoose.Schema({
     tokenHash: { type: String, required: true, unique: true },
-    role: { type: String, enum: ['agent', 'subscriber'], required: true },
+    role: { type: String, enum: ['agent', 'subscriber', 'collector'], required: true },
     subscriberId: { type: mongoose.Schema.Types.ObjectId, ref: 'KhataSubscriber', default: null },
     expiresAt: { type: Date, required: true },
     createdAt: { type: Date, required: true }
@@ -70,6 +80,10 @@ async function connectDatabase(uri) {
   }
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 15000 });
   return mongoose.connection;
+}
+
+async function normalizeLegacyAccounts(Account) {
+  await Account.updateMany({ role: { $exists: false } }, { $set: { role: 'subscriber' } });
 }
 
 function hashPin(pin, salt) {
@@ -145,13 +159,15 @@ function validDate(value) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-function safeSubscriber(row) {
+function safeAccount(row) {
   return {
     id: String(row._id),
+    role: row.role || 'subscriber',
     code: row.code,
     name: row.name,
-    investmentType: row.investmentType,
-    active: Boolean(row.active)
+    investmentType: row.investmentType || '',
+    collectorId: row.collectorId ? String(row.collectorId) : '',
+    active: row.active !== false
   };
 }
 
@@ -177,6 +193,10 @@ function createApp(options = {}) {
     .map((origin) => origin.trim())
     .filter(Boolean);
   const allowedOrigins = new Set([allowedOrigin, ...mobileOrigins].filter(Boolean));
+  const upiId = String(options.upiId == null ? process.env.UPI_ID || '' : options.upiId).trim();
+  const upiPayeeName = String(options.upiPayeeName == null
+    ? process.env.UPI_PAYEE_NAME || ''
+    : options.upiPayeeName).trim();
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet({
@@ -203,7 +223,7 @@ function createApp(options = {}) {
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Access-Control-Allow-Credentials', 'true');
       response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-      response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+      response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
       response.vary('Origin');
     }
     if (request.method === 'OPTIONS') {
@@ -243,18 +263,27 @@ function createApp(options = {}) {
 
     const tokenHash = hashToken(token);
     const session = await models.Session.findOne({ tokenHash }).lean();
-    const subscriber = session && session.role === 'subscriber'
-      ? await models.Subscriber.findOne({ _id: session.subscriberId, active: true }).select('_id').lean()
+    const account = session && ACCOUNT_ROLES.has(session.role)
+      ? await models.Subscriber.findOne({
+        _id: session.subscriberId,
+        role: session.role,
+        active: true
+      }).select('_id').lean()
       : null;
 
     if (!session || session.expiresAt.getTime() <= Date.now() ||
-        (session.role === 'subscriber' && !subscriber)) {
+        (ACCOUNT_ROLES.has(session.role) && !account)) {
       await models.Session.deleteOne({ tokenHash });
       clearSessionCookie(response, secureCookies);
       throw new HttpError(401, 'Your session expired. Please sign in again.');
     }
 
-    request.auth = { role: session.role, subscriberId: session.subscriberId, tokenHash };
+    request.auth = {
+      role: session.role,
+      accountId: session.subscriberId,
+      subscriberId: session.subscriberId,
+      tokenHash
+    };
     next();
   });
 
@@ -272,8 +301,14 @@ function createApp(options = {}) {
     next();
   }
 
+  function requireCollector(request, response, next) {
+    if (request.auth.role !== 'collector') {
+      return next(new HttpError(403, 'Only the assigned collector can record a collection.'));
+    }
+    next();
+  }
   async function getEntryRows(filter = {}) {
-    const rows = await models.LedgerEntry.find(filter)
+    const rows = await models.LedgerEntry.find({ deletedAt: null, ...filter })
       .sort({ entryDate: -1, createdAt: -1 })
       .lean();
     return rows.map((row) => {
@@ -284,6 +319,9 @@ function createApp(options = {}) {
         entryDate: row.entryDate,
         amountCents: row.amountCents,
         note: row.note,
+        paymentReference: row.paymentReference || '',
+        source: row.source || 'agent',
+        collectorId: row.collectorId ? String(row.collectorId) : '',
         createdAt: row.createdAt,
         status: latestStatus ? latestStatus.status : 'Collected'
       };
@@ -309,17 +347,18 @@ function createApp(options = {}) {
       role = 'agent';
       validCredentials = constantTimeEqual(body.username || '', adminUsername) &&
         constantTimeEqual(body.password || '', adminPassword);
-    } else if (body.role === 'subscriber') {
-      role = 'subscriber';
+    } else if (body.role === 'subscriber' || body.role === 'collector') {
+      role = body.role;
       const code = String(body.code || '').trim().toUpperCase();
       const pin = String(body.pin || '');
-      const subscriber = await models.Subscriber.findOne({ code }).select('+pinSalt +pinHash');
-      if (subscriber && subscriber.active && /^\d{6,12}$/.test(pin)) {
-        validCredentials = constantTimeEqual(hashPin(pin, subscriber.pinSalt), subscriber.pinHash);
-        if (validCredentials) subscriberId = subscriber._id;
+      const account = await models.Subscriber.findOne({ code, role }).select('+pinSalt +pinHash');
+      if (account && account.active && account.pinSalt && account.pinHash &&
+          /^\d{6,12}$/.test(pin)) {
+        validCredentials = constantTimeEqual(hashPin(pin, account.pinSalt), account.pinHash);
+        if (validCredentials) subscriberId = account._id;
       }
     } else {
-      throw new HttpError(400, 'Choose agent or subscriber sign-in.');
+      throw new HttpError(400, 'Choose agent, collector, or subscriber sign-in.');
     }
 
     if (!validCredentials) {
@@ -361,11 +400,15 @@ function createApp(options = {}) {
 
     const tokenHash = hashToken(token);
     const session = await models.Session.findOne({ tokenHash }).lean();
-    const subscriber = session && session.role === 'subscriber'
-      ? await models.Subscriber.findOne({ _id: session.subscriberId, active: true }).select('_id').lean()
+    const account = session && ACCOUNT_ROLES.has(session.role)
+      ? await models.Subscriber.findOne({
+        _id: session.subscriberId,
+        role: session.role,
+        active: true
+      }).select('_id').lean()
       : null;
     if (!session || session.expiresAt.getTime() <= Date.now() ||
-        (session.role === 'subscriber' && !subscriber)) {
+        (ACCOUNT_ROLES.has(session.role) && !account)) {
       await models.Session.deleteOne({ tokenHash });
       clearSessionCookie(response, secureCookies);
       return response.json({ role: null });
@@ -373,8 +416,7 @@ function createApp(options = {}) {
     response.json({ role: session.role });
   }));
 
-  app.get('/api/me', requireAuth, asyncRoute(async (request, response, next) => {
-    if (request.auth.role === 'agent') return response.json({ role: 'agent' });
+  app.get('/api/me', requireAuth, requireSubscriber, asyncRoute(async (request, response, next) => {
     const subscriber = await models.Subscriber.findById(request.auth.subscriberId).lean();
     if (!subscriber || !subscriber.active) {
       return next(new HttpError(401, 'This subscriber account is inactive.'));
@@ -386,10 +428,117 @@ function createApp(options = {}) {
     );
     response.json({
       role: 'subscriber',
-      subscriber: safeSubscriber(subscriber),
+      subscriber: safeAccount(subscriber),
       balanceCents,
       entries: entries.map((entry) => ({
         id: entry.id,
+        date: entry.entryDate,
+        amountCents: entry.amountCents,
+        note: entry.note,
+        paymentReference: entry.paymentReference,
+        status: entry.status
+      }))
+    });
+  }));
+
+  app.get('/api/me/payment-qr', requireAuth, requireSubscriber, asyncRoute(async (request, response) => {
+    if (!upiId || !upiPayeeName) {
+      return response.json({ available: false });
+    }
+    if (!/^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9.-]{2,64}$/.test(upiId)) {
+      throw new HttpError(503, 'The agent UPI ID is not configured correctly.');
+    }
+    const parameters = new URLSearchParams({
+      pa: upiId,
+      pn: upiPayeeName,
+      cu: 'INR'
+    });
+    const paymentUri = `upi://pay?${parameters.toString()}`;
+    const qrDataUrl = await QRCode.toDataURL(paymentUri, {
+      errorCorrectionLevel: 'M',
+      margin: 1,
+      width: 260
+    });
+    response.json({ available: true, payeeName: upiPayeeName, qrDataUrl });
+  }));
+
+  app.post('/api/me/payment-reports', requireAuth, requireSubscriber, asyncRoute(async (request, response) => {
+    if (!upiId || !upiPayeeName) {
+      throw new HttpError(503, 'UPI payments are not configured by the agent yet.');
+    }
+    const body = request.body || {};
+    const requestId = String(body.requestId || '');
+    const date = body.date;
+    const paymentReference = String(body.paymentReference || '').trim();
+    if (!/^[A-Za-z0-9-]{12,64}$/.test(requestId)) throw new HttpError(400, 'Refresh the page and try again.');
+    if (!validDate(date)) throw new HttpError(400, 'Choose a valid payment date.');
+    if (!/^[A-Za-z0-9/-]{6,80}$/.test(paymentReference)) {
+      throw new HttpError(400, 'Enter the UPI transaction reference shown by your payment app.');
+    }
+    const amountCents = parseAmountToCents(body.amount);
+    const existing = await models.LedgerEntry.findOne({ requestId })
+      .select('_id subscriberId source')
+      .lean();
+    if (existing) {
+      if (String(existing.subscriberId) !== String(request.auth.accountId) || existing.source !== 'upi') {
+        throw new HttpError(409, 'This payment report has already been used.');
+      }
+      return response.json({ ok: true, id: String(existing._id) });
+    }
+
+    const createdAt = new Date();
+    try {
+      const entry = await models.LedgerEntry.create({
+        requestId,
+        subscriberId: request.auth.accountId,
+        source: 'upi',
+        entryDate: date,
+        amountCents,
+        paymentReference,
+        note: '',
+        createdAt,
+        statusHistory: [{ status: 'PaymentReported', changedAt: createdAt }]
+      });
+      response.status(201).json({ ok: true, id: String(entry._id) });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      const duplicate = await models.LedgerEntry.findOne({ requestId })
+        .select('_id subscriberId source')
+        .lean();
+      if (!duplicate || String(duplicate.subscriberId) !== String(request.auth.accountId) ||
+          duplicate.source !== 'upi') {
+        throw new HttpError(409, 'This payment report has already been used.');
+      }
+      response.json({ ok: true, id: String(duplicate._id) });
+    }
+  }));
+
+  app.get('/api/collector/dashboard', requireAuth, requireCollector, asyncRoute(async (request, response) => {
+    const [collector, subscribers] = await Promise.all([
+      models.Subscriber.findById(request.auth.accountId).select('name code').lean(),
+      models.Subscriber.find({
+        role: 'subscriber',
+        active: true,
+        collectorId: request.auth.accountId
+      }).sort({ name: 1 }).lean()
+    ]);
+    const subscriberIds = subscribers.map((subscriber) => subscriber._id);
+    const entries = subscriberIds.length
+      ? await getEntryRows({
+        subscriberId: { $in: subscriberIds },
+        collectorId: request.auth.accountId,
+        source: 'collector'
+      })
+      : [];
+    const subscriberById = new Map(subscribers.map((subscriber) => [String(subscriber._id), subscriber]));
+    response.json({
+      role: 'collector',
+      collector: collector ? { id: String(collector._id), name: collector.name } : null,
+      subscribers: subscribers.map(safeAccount),
+      transactions: entries.map((entry) => ({
+        id: entry.id,
+        subscriberId: entry.subscriberId,
+        subscriberName: subscriberById.get(entry.subscriberId).name,
         date: entry.entryDate,
         amountCents: entry.amountCents,
         note: entry.note,
@@ -398,14 +547,78 @@ function createApp(options = {}) {
     });
   }));
 
+  app.post('/api/collector/entries', requireAuth, requireCollector, asyncRoute(async (request, response) => {
+    const body = request.body || {};
+    const subscriberId = String(body.subscriberId || '');
+    const requestId = String(body.requestId || '');
+    const date = body.date;
+    const note = String(body.note || '').trim();
+    if (!/^[A-Za-z0-9-]{12,64}$/.test(requestId)) throw new HttpError(400, 'Refresh the page and try again.');
+    if (!validDate(date)) throw new HttpError(400, 'Choose a valid collection date.');
+    if (note.length > 200) throw new HttpError(400, 'Note must be 200 characters or fewer.');
+    if (body.status && body.status !== 'Collected') {
+      throw new HttpError(400, 'Collectors can only record a collection as Collected.');
+    }
+    const amountCents = parseAmountToCents(body.amount);
+    if (!mongoose.isValidObjectId(subscriberId) ||
+        !await models.Subscriber.exists({
+          _id: subscriberId,
+          role: 'subscriber',
+          active: true,
+          collectorId: request.auth.accountId
+        })) {
+      throw new HttpError(403, 'This subscriber is not assigned to your collection list.');
+    }
+
+    const existing = await models.LedgerEntry.findOne({ requestId })
+      .select('_id subscriberId collectorId source')
+      .lean();
+    if (existing) {
+      if (String(existing.subscriberId) !== subscriberId ||
+          String(existing.collectorId) !== String(request.auth.accountId) ||
+          existing.source !== 'collector') {
+        throw new HttpError(409, 'This collection record has already been used.');
+      }
+      return response.json({ ok: true, id: String(existing._id) });
+    }
+
+    const createdAt = new Date();
+    try {
+      const entry = await models.LedgerEntry.create({
+        requestId,
+        subscriberId,
+        collectorId: request.auth.accountId,
+        source: 'collector',
+        entryDate: date,
+        amountCents,
+        note,
+        createdAt,
+        statusHistory: [{ status: 'Collected', changedAt: createdAt }]
+      });
+      response.status(201).json({ ok: true, id: String(entry._id) });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      const duplicate = await models.LedgerEntry.findOne({ requestId })
+        .select('_id subscriberId collectorId source')
+        .lean();
+      if (!duplicate || String(duplicate.subscriberId) !== subscriberId ||
+          String(duplicate.collectorId) !== String(request.auth.accountId) ||
+          duplicate.source !== 'collector') {
+        throw new HttpError(409, 'This collection record has already been used.');
+      }
+      response.json({ ok: true, id: String(duplicate._id) });
+    }
+  }));
+
   app.get('/api/admin/dashboard', requireAuth, requireAgent, asyncRoute(async (request, response) => {
-    const [subscribers, entries] = await Promise.all([
-      models.Subscriber.find().sort({ name: 1 }).lean(),
+    const [subscribers, collectors, entries] = await Promise.all([
+      models.Subscriber.find({ role: 'subscriber' }).sort({ name: 1 }).lean(),
+      models.Subscriber.find({ role: 'collector' }).sort({ name: 1 }).lean(),
       getEntryRows()
     ]);
-    const subscriberById = new Map(subscribers.map((subscriber) => [String(subscriber._id), subscriber]));
+    const accountsById = new Map([...subscribers, ...collectors].map((account) => [String(account._id), account]));
     const transactions = entries.map((entry) => {
-      const subscriber = subscriberById.get(entry.subscriberId);
+      const subscriber = accountsById.get(entry.subscriberId);
       return {
         id: entry.id,
         subscriberId: entry.subscriberId,
@@ -414,11 +627,14 @@ function createApp(options = {}) {
         date: entry.entryDate,
         amountCents: entry.amountCents,
         note: entry.note,
+        paymentReference: entry.paymentReference,
+        source: entry.source,
         status: entry.status
       };
     });
     response.json({
-      subscribers: subscribers.map(safeSubscriber),
+      subscribers: subscribers.map(safeAccount),
+      collectors: collectors.map(safeAccount),
       transactions,
       submittedCents: transactions.reduce(
         (sum, entry) => sum + (entry.status === 'Submitted' ? entry.amountCents : 0),
@@ -426,6 +642,10 @@ function createApp(options = {}) {
       ),
       awaitingCents: transactions.reduce(
         (sum, entry) => sum + (entry.status === 'Collected' ? entry.amountCents : 0),
+        0
+      ),
+      paymentReportedCents: transactions.reduce(
+        (sum, entry) => sum + (entry.status === 'PaymentReported' ? entry.amountCents : 0),
         0
       )
     });
@@ -437,25 +657,171 @@ function createApp(options = {}) {
     const code = String(body.code || '').trim().toUpperCase();
     const investmentType = String(body.investmentType || '').trim();
     const pin = String(body.pin || '');
+    const collectorId = String(body.collectorId || '');
     if (!name || name.length > 100) throw new HttpError(400, 'Name is required (100 characters maximum).');
     if (!/^[A-Z0-9-]{4,24}$/.test(code)) throw new HttpError(400, 'Code must be 4-24 letters, numbers, or hyphens.');
     if (!investmentType || investmentType.length > 80) throw new HttpError(400, 'Investment type is required (80 characters maximum).');
     if (!/^\d{6,12}$/.test(pin)) throw new HttpError(400, 'PIN must contain 6-12 digits.');
     if (await models.Subscriber.exists({ code })) {
-      throw new HttpError(409, 'That subscriber code is already in use.');
+      throw new HttpError(409, 'That account code is already in use.');
     }
-
+    if (collectorId && (!mongoose.isValidObjectId(collectorId) ||
+        !await models.Subscriber.exists({ _id: collectorId, role: 'collector', active: true }))) {
+      throw new HttpError(400, 'Choose an active collector or leave the subscriber unassigned.');
+    }
     const salt = crypto.randomBytes(16).toString('hex');
     const subscriber = await models.Subscriber.create({
+      role: 'subscriber',
       code,
       name,
       investmentType,
       pinSalt: salt,
       pinHash: hashPin(pin, salt),
+      collectorId: collectorId || null,
       active: true,
       createdAt: new Date()
     });
-    response.status(201).json({ subscriber: safeSubscriber(subscriber) });
+    response.status(201).json({ subscriber: safeAccount(subscriber) });
+  }));
+
+  app.post('/api/admin/collectors', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    const body = request.body || {};
+    const name = String(body.name || '').trim();
+    const code = String(body.code || '').trim().toUpperCase();
+    const pin = String(body.pin || '');
+    if (!name || name.length > 100) throw new HttpError(400, 'Name is required (100 characters maximum).');
+    if (!/^[A-Z0-9-]{4,24}$/.test(code)) throw new HttpError(400, 'Code must be 4-24 letters, numbers, or hyphens.');
+    if (!/^\d{6,12}$/.test(pin)) throw new HttpError(400, 'PIN must contain 6-12 digits.');
+    if (await models.Subscriber.exists({ code })) {
+      throw new HttpError(409, 'That account code is already in use.');
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const collector = await models.Subscriber.create({
+      role: 'collector',
+      code,
+      name,
+      investmentType: '',
+      pinSalt: salt,
+      pinHash: hashPin(pin, salt),
+      collectorId: null,
+      active: true,
+      createdAt: new Date()
+    });
+    response.status(201).json({ collector: safeAccount(collector) });
+  }));
+
+  app.patch('/api/admin/accounts/:id', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    if (!mongoose.isValidObjectId(request.params.id)) throw new HttpError(404, 'Account was not found.');
+    const account = await models.Subscriber.findById(request.params.id).select('+pinSalt +pinHash');
+    if (!account) throw new HttpError(404, 'Account was not found.');
+    const body = request.body || {};
+
+    if (body.name !== undefined) {
+      const name = String(body.name || '').trim();
+      if (!name || name.length > 100) throw new HttpError(400, 'Name is required (100 characters maximum).');
+      account.name = name;
+    }
+    if (body.code !== undefined) {
+      const code = String(body.code || '').trim().toUpperCase();
+      if (!/^[A-Z0-9-]{4,24}$/.test(code)) throw new HttpError(400, 'Code must be 4-24 letters, numbers, or hyphens.');
+      if (await models.Subscriber.exists({ _id: { $ne: account._id }, code })) {
+        throw new HttpError(409, 'That account code is already in use.');
+      }
+      account.code = code;
+    }
+    if (body.role !== undefined) {
+      throw new HttpError(400, 'Use the account role endpoint to change roles.');
+    }
+    if (body.investmentType !== undefined) {
+      const investmentType = String(body.investmentType || '').trim();
+      if (account.role === 'subscriber' && (!investmentType || investmentType.length > 80)) {
+        throw new HttpError(400, 'Investment type is required (80 characters maximum).');
+      }
+      account.investmentType = investmentType;
+    }
+    if (body.collectorId !== undefined) {
+      const collectorId = String(body.collectorId || '');
+      if (account.role !== 'subscriber' && collectorId) {
+        throw new HttpError(400, 'Only subscribers can be assigned to a collector.');
+      }
+      if (collectorId && (!mongoose.isValidObjectId(collectorId) ||
+          !await models.Subscriber.exists({ _id: collectorId, role: 'collector', active: true }))) {
+        throw new HttpError(400, 'Choose an active collector or clear the assignment.');
+      }
+      account.collectorId = collectorId || null;
+    }
+    if (body.pin !== undefined && String(body.pin || '')) {
+      const pin = String(body.pin);
+      if (!/^\d{6,12}$/.test(pin)) throw new HttpError(400, 'PIN must contain 6-12 digits.');
+      const salt = crypto.randomBytes(16).toString('hex');
+      account.pinSalt = salt;
+      account.pinHash = hashPin(pin, salt);
+    }
+    if (body.active !== undefined) {
+      if (typeof body.active !== 'boolean') throw new HttpError(400, 'Active must be true or false.');
+      account.active = body.active;
+    }
+
+    await account.save();
+    if (!account.active) {
+      await models.Session.deleteMany({ subscriberId: account._id });
+      if (account.role === 'collector') {
+        await models.Subscriber.updateMany(
+          { role: 'subscriber', collectorId: account._id },
+          { $set: { collectorId: null } }
+        );
+      }
+    }
+    response.json({ account: safeAccount(account) });
+  }));
+
+  app.patch('/api/admin/accounts/:id/role', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    if (!mongoose.isValidObjectId(request.params.id)) throw new HttpError(404, 'Account was not found.');
+    const account = await models.Subscriber.findById(request.params.id);
+    if (!account) throw new HttpError(404, 'Account was not found.');
+    const role = String((request.body || {}).role || '');
+    if (!ACCOUNT_ROLES.has(role)) throw new HttpError(400, 'Choose subscriber or collector as the role.');
+    if (role === account.role) return response.json({ account: safeAccount(account) });
+
+    const previousRole = account.role;
+    if (role === 'subscriber') {
+      const investmentType = String((request.body || {}).investmentType || account.investmentType || '').trim();
+      if (!investmentType || investmentType.length > 80) {
+        throw new HttpError(400, 'Set an investment type before changing this account to subscriber.');
+      }
+      account.investmentType = investmentType;
+    } else {
+      account.investmentType = '';
+    }
+    account.role = role;
+    account.collectorId = null;
+    await account.save();
+    if (previousRole === 'collector') {
+      await models.Subscriber.updateMany(
+        { role: 'subscriber', collectorId: account._id },
+        { $set: { collectorId: null } }
+      );
+    }
+    await models.Session.deleteMany({ subscriberId: account._id });
+    response.json({ account: safeAccount(account) });
+  }));
+
+  app.delete('/api/admin/accounts/:id', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    if (!mongoose.isValidObjectId(request.params.id)) throw new HttpError(404, 'Account was not found.');
+    const account = await models.Subscriber.findByIdAndUpdate(
+      request.params.id,
+      { $set: { active: false, collectorId: null } },
+      { returnDocument: 'after' }
+    );
+    if (!account) throw new HttpError(404, 'Account was not found.');
+    await models.Session.deleteMany({ subscriberId: account._id });
+    if (account.role === 'collector') {
+      await models.Subscriber.updateMany(
+        { role: 'subscriber', collectorId: account._id },
+        { $set: { collectorId: null } }
+      );
+    }
+    response.json({ ok: true, account: safeAccount(account) });
   }));
 
   app.post('/api/admin/entries', requireAuth, requireAgent, asyncRoute(async (request, response) => {
@@ -473,7 +839,7 @@ function createApp(options = {}) {
       throw new HttpError(400, 'Choose Collected or Submitted as the status.');
     }
     if (!mongoose.isValidObjectId(subscriberId) ||
-        !await models.Subscriber.exists({ _id: subscriberId, active: true })) {
+        !await models.Subscriber.exists({ _id: subscriberId, role: 'subscriber', active: true })) {
       throw new HttpError(400, 'Choose an active subscriber.');
     }
 
@@ -485,6 +851,7 @@ function createApp(options = {}) {
       const entry = await models.LedgerEntry.create({
         requestId,
         subscriberId,
+        source: 'agent',
         entryDate: date,
         amountCents,
         note,
@@ -500,6 +867,51 @@ function createApp(options = {}) {
     }
   }));
 
+  app.patch('/api/admin/entries/:id', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    if (!mongoose.isValidObjectId(request.params.id)) throw new HttpError(404, 'Contribution was not found.');
+    const body = request.body || {};
+    const set = {};
+
+    if (body.subscriberId !== undefined) {
+      const subscriberId = String(body.subscriberId || '');
+      if (!mongoose.isValidObjectId(subscriberId) ||
+          !await models.Subscriber.exists({ _id: subscriberId, role: 'subscriber', active: true })) {
+        throw new HttpError(400, 'Choose an active subscriber.');
+      }
+      set.subscriberId = subscriberId;
+    }
+    if (body.amount !== undefined) set.amountCents = parseAmountToCents(body.amount);
+    if (body.date !== undefined) {
+      if (!validDate(body.date)) throw new HttpError(400, 'Choose a valid transaction date.');
+      set.entryDate = body.date;
+    }
+    if (body.note !== undefined) {
+      const note = String(body.note || '').trim();
+      if (note.length > 200) throw new HttpError(400, 'Note must be 200 characters or fewer.');
+      set.note = note;
+    }
+    if (body.paymentReference !== undefined) {
+      const reference = String(body.paymentReference || '').trim();
+      if (reference.length > 80) throw new HttpError(400, 'Payment reference must be 80 characters or fewer.');
+      set.paymentReference = reference;
+    }
+    const update = {};
+    if (Object.keys(set).length) update.$set = set;
+    if (body.status !== undefined) {
+      const status = String(body.status || '');
+      if (!VALID_STATUSES.has(status)) throw new HttpError(400, 'Choose a valid status.');
+      update.$push = { statusHistory: { status, changedAt: new Date() } };
+    }
+    if (!Object.keys(update).length) throw new HttpError(400, 'Choose at least one field to update.');
+    const result = await models.LedgerEntry.updateOne(
+      { _id: request.params.id, deletedAt: null },
+      update,
+      { runValidators: true }
+    );
+    if (!result.matchedCount) throw new HttpError(404, 'Contribution was not found.');
+    response.json({ ok: true });
+  }));
+
   app.patch('/api/admin/entries/:id/status', requireAuth, requireAgent, asyncRoute(async (request, response) => {
     const status = String((request.body || {}).status || '');
     if (!VALID_STATUSES.has(status)) throw new HttpError(400, 'Choose a valid status.');
@@ -507,13 +919,26 @@ function createApp(options = {}) {
       throw new HttpError(404, 'Contribution was not found.');
     }
     const result = await models.LedgerEntry.updateOne(
-      { _id: request.params.id },
+      { _id: request.params.id, deletedAt: null },
       { $push: { statusHistory: { status, changedAt: new Date() } } }
     );
     if (!result.matchedCount) throw new HttpError(404, 'Contribution was not found.');
     response.json({ ok: true });
   }));
 
+  app.delete('/api/admin/entries/:id', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    if (!mongoose.isValidObjectId(request.params.id)) throw new HttpError(404, 'Contribution was not found.');
+    const now = new Date();
+    const result = await models.LedgerEntry.updateOne(
+      { _id: request.params.id, deletedAt: null },
+      {
+        $set: { deletedAt: now },
+        $push: { statusHistory: { status: 'Voided', changedAt: now } }
+      }
+    );
+    if (!result.matchedCount) throw new HttpError(404, 'Contribution was not found.');
+    response.json({ ok: true });
+  }));
   app.use(express.static(path.join(__dirname, 'public'), {
     index: 'index.html',
     etag: true,
@@ -539,7 +964,7 @@ function createApp(options = {}) {
       error: status >= 500
         ? 'Something went wrong. Please try again.'
         : error.code === 11000
-        ? 'That subscriber code is already in use.'
+        ? 'That account code is already in use.'
         : error.message
     });
   });
@@ -554,6 +979,7 @@ if (require.main === module) {
     .then(async () => {
       const app = createApp();
       await Promise.all(Object.values(app.locals.models).map((model) => model.init()));
+      await normalizeLegacyAccounts(app.locals.models.Subscriber);
       const port = Number(process.env.PORT || 3000);
       app.listen(port, '0.0.0.0', () => {
         console.log(`Khata Ledger is running on port ${port}`);
@@ -565,4 +991,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { createApp, createModels, connectDatabase };
+module.exports = { createApp, createModels, connectDatabase, normalizeLegacyAccounts };

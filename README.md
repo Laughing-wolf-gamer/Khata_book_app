@@ -1,84 +1,83 @@
 # Khata Ledger
 
-A standalone, mobile-friendly ledger app with its own API and MongoDB database. The agent creates subscriber accounts and records contributions. Subscribers can sign in to view only their own ledger; the app provides no subscriber editing endpoints or controls.
+A mobile-friendly Android ledger app with an Express API and MongoDB. It has three private roles: agent, collector, and subscriber. Subscribers can see only their own ledger; collectors can record collections only for subscribers assigned to them; the agent manages accounts and records.
 
 ## Run locally
 
 1. Install Node.js 20 or newer.
-2. If you do not already have a `.env`, copy `.env.example` to `.env` (in PowerShell: `Copy-Item .env.example .env`). If `.env` already exists, preserve it and add only the settings you need.
-3. Set `MONGODB_URI` in `.env` to your MongoDB Atlas connection string and change `ADMIN_PASSWORD` to a unique password with at least 12 characters.
-4. In the project folder, run:
+2. If you do not already have a `.env`, copy `.env.example` to `.env` (PowerShell: `Copy-Item .env.example .env`). If `.env` already exists, preserve its settings and add only missing variables.
+3. Configure `MONGODB_URI` with a MongoDB connection string and set `ADMIN_PASSWORD` to a unique password of at least 12 characters. For a cloud database, use MongoDB Atlas and keep the URI private.
+4. Install dependencies and start the backend:
 
    ```powershell
-   npm install
+   npm ci
    npm start
    ```
 
-5. Open `http://localhost:3000`. Sign in as the agent using the configured username and password.
-6. Create subscriber accounts, then privately give each person their account code and PIN.
+5. Open `http://localhost:3000`. Sign in as Agent using `ADMIN_USERNAME` and `ADMIN_PASSWORD`.
 
-The app connects to the MongoDB database named in `MONGODB_URI`. Keep the connection string private and do not commit `.env`.
+The database name is part of `MONGODB_URI`. Do not commit `.env` or share its secrets.
 
-## Build the Android APK
+## Build and connect the Android APK
 
-The Android APK contains the app interface and is installed from an app icon; subscribers and the agent use the same APK and choose their own sign-in role. On first launch, each phone connects once to the HTTPS backend address.
+The APK contains the app interface; the hosted backend and MongoDB database store the shared ledger. Install JDK 21 and Android SDK Platform 35, then run:
 
-1. Deploy the backend to a server with a public HTTPS address, and create a MongoDB Atlas database as described below.
-2. Set `MOBILE_APP_ORIGINS=https://localhost` on the backend. Keep the server's `ADMIN_USERNAME` and strong `ADMIN_PASSWORD` configured.
-3. Install JDK 21 and Android SDK Platform 35, then run:
+```powershell
+npm ci
+npm run android:sync
+Set-Location android
+.\gradlew.bat assembleDebug
+```
 
-   ```powershell
-   npm install
-   npm run android:sync
-   Set-Location android
-   .\gradlew.bat assembleDebug
-   ```
+The debug APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. Install it on the agent's, collectors', and subscribers' Android phones. On first launch, enter the backend's HTTPS base address in Server settings (for example, `https://your-service.onrender.com`, without `/api`). Each person signs in using the role and credentials created by the agent.
 
-4. The debug APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. Install that same file on the agent's and subscribers' Android phones.
-5. On each phone, open the app, enter the backend's HTTPS address once, then sign in as either agent or subscriber.
+A debug APK is for direct testing/installing. A Play Store release needs a separately signed release build.
 
-This debug APK is for direct testing/installing. A Play Store release needs a separately signed release build.
+## Deploy on Render with MongoDB Atlas
 
-## Deploy the backend to Render
+Render's free web-service filesystem is temporary, so the app stores ledger data in MongoDB Atlas rather than a local file.
 
-The APK is installed on the phones, but its shared records live in MongoDB Atlas and are accessed through this backend. This avoids relying on Render's temporary local filesystem for ledger data.
+### Set up MongoDB Atlas
 
-### Create a MongoDB Atlas database
+1. Create an Atlas cluster and database user with a strong, unique password.
+2. In Network Access, allow connections from Render. If you use `0.0.0.0/0`, restrict the database user to this app's database and use a strong password.
+3. In Database → Connect → Drivers, copy the Node.js connection string. Replace its password placeholder (URL-encode special characters) and choose a database name such as `khata_ledger`. Keep the URI secret.
 
-1. Create a MongoDB Atlas account and a free cluster (subject to Atlas's current availability and limits), then create a database user with a strong, unique password.
-2. In **Network Access**, allow connections from your Render service. If Render's outbound IP ranges are impractical to maintain, Atlas's `0.0.0.0/0` option permits access from any IP; use it only with a strong unique database password and a database user restricted to this app's database.
-3. In **Database → Connect → Drivers**, copy the Node.js connection string. Replace the password placeholder with the database user's password (URL-encode special characters), and set the database name to `khata_ledger`. Keep this URI secret.
+### Create the Render web service
 
-### Create the Render service
-
-1. Push the latest repository changes to GitHub. In the [Render Dashboard](https://dashboard.render.com), choose **New → Web Service**, connect the repo, and select the branch.
-2. Leave **Root Directory** blank (this repo's root), set **Build Command** to `npm ci`, and **Start Command** to `npm start`. The app listens on Render's injected `PORT` and binds to `0.0.0.0`.
-3. Choose the free web-service plan if its current availability and limits suit your needs. No persistent disk is required for ledger data.
-4. Add these environment variables in Render's **Environment** page:
+1. Push the repository to GitHub. In the [Render Dashboard](https://dashboard.render.com), choose **New → Web Service**, connect the repo, and select the branch.
+2. Set **Build Command** to `npm ci` and **Start Command** to `npm start`. Leave **Root Directory** blank. The app binds to `0.0.0.0` and uses Render's `PORT`.
+3. Choose an available plan. No persistent disk is needed because MongoDB Atlas stores the records.
+4. Add these environment variables in Render's **Environment** settings:
 
    | Key | Value |
    | --- | --- |
    | `NODE_ENV` | `production` |
-   | `ADMIN_USERNAME` | `agent` (or your chosen agent username) |
-   | `ADMIN_PASSWORD` | A new, unique, strong password. Do not reuse the sample or commit it. |
-   | `MONGODB_URI` | The MongoDB Atlas connection string copied above. |
+   | `ADMIN_USERNAME` | `agent` or your chosen agent username |
+   | `ADMIN_PASSWORD` | A new, unique, strong password (at least 12 characters) |
+   | `MONGODB_URI` | The MongoDB Atlas connection string |
    | `MOBILE_APP_ORIGINS` | `https://localhost` |
+   | `UPI_ID` | Agent's UPI ID, if enabling UPI reports |
+   | `UPI_PAYEE_NAME` | Payee name shown with the QR, if enabling UPI reports |
 
-   Leave `PORT` unset; Render provides it. `APP_ORIGIN` is only needed if you also serve a browser version from a separate origin. Never upload `.env` to Render or commit it; set secrets in Render's environment settings.
-5. Click **Create Web Service** and wait for the deploy to finish. Render assigns an HTTPS address such as `https://your-service-name.onrender.com`. Verify it by opening `https://your-service-name.onrender.com/api/session`; an unauthenticated response should be `{"role":null}`.
-6. On each phone, open the installed APK, enter the HTTPS address in **Server settings** (the base address only—no `/api` path), and connect. The address is saved on that phone. The agent signs in as Agent; subscribers use their own code and PIN in the same APK.
+   Leave `PORT` unset; Render provides it. `APP_ORIGIN` is needed only if serving the browser app from a separate origin. Never commit `.env` or enter secrets in source code.
+5. Deploy and wait for the service to become live. Verify the API at `https://your-service-name.onrender.com/api/session`; without a session it should respond with `{"role":null}`.
+6. Enter the Render HTTPS base address in Server settings in each installed APK.
 
-Render's free web services may spin down and have usage limits; the first request after a spin-down can take time. Ledger data is stored in Atlas, not on the Render service filesystem. See Render's [web-service deployment guide](https://render.com/docs/web-services) and [free-service limits](https://render.com/docs/free). The APK refreshes an open subscriber ledger every 30 seconds; opening it or using Refresh also fetches the latest saved records.
+Free-service availability and limits can change. Render free services may spin down, so the first request after inactivity can take longer. See Render's [web-service deployment guide](https://render.com/docs/web-services) and [free-service limits](https://render.com/docs/free).
 
-## Ledger rules
+## Roles and ledger rules
 
-- Each entry has a date, amount, and **Collected**, **Submitted**, or **Voided** status. The agent can change status later; each change is kept in the database history.
-- Only **Submitted** entries count toward the displayed balance. This total does not include interest or fees.
-- “Submitted” is an agent-entered status, not confirmation from the Post Office. This is not an official account statement or financial institution service; verify deposits with receipts/passbooks.
+- **Agent:** signs in with server-configured credentials; creates and manages subscriber and collector accounts, assigns a collector to a subscriber, records contributions, and edits statuses or other entry details. Deactivation hides an account from active use but preserves its ledger history. Only one collector can be assigned to a subscriber at a time.
+- **Collector:** signs in with the code and PIN created by the agent. The collection list contains only active subscribers assigned to that collector. A collector can record a collection once; saved records are read-only to collectors and can be corrected only by the agent.
+- **Subscriber:** signs in with the code and PIN created by the agent. They can view, filter, and sort only their own lifetime ledger. They cannot change or remove records.
+- Only **Submitted** entries count toward the subscriber's submitted balance. **Collected** entries are awaiting submission; **Payment reported** entries await agent verification; **Voided** entries do not count.
+- UPI uses one shared agent QR. A subscriber must report the amount, date, and transaction reference after paying. This creates a pending report; a static QR does not confirm bank transfers. The agent must verify the payment and mark it Submitted.
+
+This is an agent-maintained record, not an official Post Office statement or a banking/payment verification service. Subscribers should check receipts or passbooks for official confirmation.
 
 ## Access and data protection
 
-- Agent credentials are configured by the server owner and never stored in the browser app.
-- Subscriber PINs are salted and hashed before storage. Session cookies are HTTP-only and subscribers can read only their own ledger.
-- Keep the server, its `.env` file, and the MongoDB connection string private. Use HTTPS, restrict database access, and configure backups appropriate to your data and Atlas plan.
-- This is a lightweight recordkeeping tool, not a regulated banking system. Review local privacy, recordkeeping, and financial-service requirements before using it with real subscribers.
+- Subscriber and collector APIs require sign-in and enforce role-based access on the server. Do not expose account PINs or agent credentials.
+- Use HTTPS, restrict database access, keep the MongoDB URI private, and configure backups appropriate to your Atlas plan.
+- Review local privacy, recordkeeping, and financial-service requirements before using this app with real subscribers.
