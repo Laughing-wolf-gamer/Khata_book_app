@@ -1,0 +1,8 @@
+{
+  "appId": "com.khata.ledger",
+  "appName": "Khata Ledger",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "https"
+  }
+}
