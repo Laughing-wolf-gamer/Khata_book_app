@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
-    "android:sync": "cap sync android"
+    "android:sync": "cap sync android",
+    "capacitor:copy:after": "node scripts/embed-android-server-url.js"
   },
   "engines": {
     "node": ">=20"

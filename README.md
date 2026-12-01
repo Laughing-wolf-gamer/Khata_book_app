@@ -20,7 +20,7 @@ The database name is part of `MONGODB_URI`. Do not commit `.env` or share its se
 
 ## Build and connect the Android APK
 
-The APK contains the app interface; the hosted backend and MongoDB database store the shared ledger. Install JDK 21 and Android SDK Platform 35, then run:
+The APK contains the app interface. The hosted backend and MongoDB database store the shared ledger. Set `SERVER_URL=https://your-service.onrender.com` in the project’s local `.env` using your backend’s HTTPS origin, without `/api`. Install JDK 21 and Android SDK Platform 35, then run:
 
 ```powershell
 npm ci
@@ -29,7 +29,7 @@ Set-Location android
 .\gradlew.bat assembleDebug
 ```
 
-The debug APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. Install it on the agent's, collectors', and subscribers' Android phones. On first launch, enter the backend's HTTPS base address in Server settings (for example, `https://your-service.onrender.com`, without `/api`). Each person signs in using the role and credentials created by the agent.
+The debug APK is written to `android\app\build\outputs\apk\debug\app-debug.apk`. On a fresh install, it opens directly to sign-in using the bundled server URL. Existing installations keep their saved server address. If `SERVER_URL` is blank, fresh installs prompt for a server address. After changing `SERVER_URL`, sync and rebuild the APK to bundle the new default.
 
 A debug APK is for direct testing/installing. A Play Store release needs a separately signed release build.
 
@@ -62,7 +62,7 @@ Render's free web-service filesystem is temporary, so the app stores ledger data
 
    Leave `PORT` unset; Render provides it. `APP_ORIGIN` is needed only if serving the browser app from a separate origin. Never commit `.env` or enter secrets in source code.
 5. Deploy and wait for the service to become live. Verify the API at `https://your-service-name.onrender.com/api/session`; without a session it should respond with `{"role":null}`.
-6. Enter the Render HTTPS base address in Server settings in each installed APK.
+6. Set `SERVER_URL` to the Render HTTPS base address in the local `.env`, then sync and build the APK as described above.
 
 Free-service availability and limits can change. Render free services may spin down, so the first request after inactivity can take longer. See Render's [web-service deployment guide](https://render.com/docs/web-services) and [free-service limits](https://render.com/docs/free).
 

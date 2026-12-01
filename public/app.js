@@ -6,12 +6,23 @@
     window.Capacitor.isNativePlatform()
   );
   const API_BASE_KEY = 'khata-api-base';
+  const SESSION_TOKEN_KEY = 'khata-session-token';
+  const LAST_ROLE_KEY = 'khata-last-role';
   const roleForms = {
     agent: 'agent-login-form',
     collector: 'collector-login-form',
     subscriber: 'subscriber-login-form'
   };
-  let apiBase = isNativeApp ? (localStorage.getItem(API_BASE_KEY) || '') : '';
+  const bundledApiBase = document.querySelector('meta[name="khata-server-url"]').content;
+  const savedApiBase = isNativeApp ? localStorage.getItem(API_BASE_KEY) : '';
+  let apiBase = isNativeApp ? (savedApiBase || bundledApiBase) : '';
+  if (isNativeApp) {
+    const previousToken = sessionStorage.getItem(SESSION_TOKEN_KEY);
+    if (savedApiBase && previousToken && !localStorage.getItem(sessionStorageKey())) {
+      localStorage.setItem(sessionStorageKey(), previousToken);
+    }
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  }
   let currentRole = '';
   let dashboardTimer = null;
   let agentData = null;
@@ -29,12 +40,20 @@
     return apiBase ? `${apiBase}${path}` : path;
   }
 
+  function sessionStorageKey() {
+    return `${SESSION_TOKEN_KEY}:${apiBase}`;
+  }
+
+  function clearNativeSession() {
+    if (isNativeApp) localStorage.removeItem(sessionStorageKey());
+  }
+
   async function api(url, options = {}) {
     const headers = {
       'Content-Type': 'application/json',
       ...(options.headers || {})
     };
-    const sessionToken = isNativeApp ? sessionStorage.getItem('khata-session-token') : '';
+    const sessionToken = isNativeApp ? localStorage.getItem(sessionStorageKey()) : '';
     if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
     const response = await fetch(apiUrl(url), {
       credentials: isNativeApp ? 'omit' : 'same-origin',
@@ -125,7 +144,7 @@
     $('subscriber-view').hidden = true;
   }
 
-  function showLogin(message, role = 'subscriber') {
+  function showLogin(message, role = isNativeApp ? localStorage.getItem(LAST_ROLE_KEY) : 'subscriber') {
     clearDashboardTimer();
     currentRole = '';
     hideWorkspaces();
@@ -135,6 +154,23 @@
     setLoginMode(role);
     if (message) showMessage('login-message', message);
     else clearMessage('login-message');
+  }
+
+  function showSignedInRole(role) {
+    if (isNativeApp) localStorage.setItem(LAST_ROLE_KEY, role);
+    if (role === 'agent') showAgent();
+    else if (role === 'collector') showCollector();
+    else showSubscriber();
+  }
+
+  async function restoreSession() {
+    const session = await api('/api/session');
+    if (session.role) {
+      showSignedInRole(session.role);
+    } else {
+      clearNativeSession();
+      showLogin();
+    }
   }
 
   function showServerSetup(message) {
@@ -800,7 +836,7 @@
   function handleLoadError(error, messageId) {
     if (/sign in|session expired|inactive/i.test(error.message)) {
       const previousRole = currentRole || 'subscriber';
-      if (isNativeApp) sessionStorage.removeItem('khata-session-token');
+      clearNativeSession();
       showLogin('Your session expired. Please sign in again.', previousRole);
       return;
     }
@@ -808,7 +844,7 @@
   }
 
   function setLoginMode(role) {
-    const selectedRole = roleForms[role] ? role : 'subscriber';
+    const selectedRole = Object.hasOwn(roleForms, role) ? role : 'subscriber';
     Object.keys(roleForms).forEach((item) => {
       const selected = item === selectedRole;
       $(`${item}-tab`).classList.toggle('selected', selected);
@@ -838,10 +874,8 @@
         $('login-password').value = '';
         $('collector-login-pin').value = '';
         $('subscriber-login-pin').value = '';
-        if (isNativeApp && result.sessionToken) sessionStorage.setItem('khata-session-token', result.sessionToken);
-        if (result.role === 'agent') showAgent();
-        else if (result.role === 'collector') showCollector();
-        else showSubscriber();
+        if (isNativeApp && result.sessionToken) localStorage.setItem(sessionStorageKey(), result.sessionToken);
+        showSignedInRole(result.role);
       } catch (error) {
         showMessage('login-message', error.message);
       } finally {
@@ -1128,17 +1162,13 @@
     button.disabled = true;
     try {
       const parsed = new URL($('server-address').value.trim());
-      if (parsed.protocol !== 'https:' || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
         throw new Error('Enter the secure HTTPS address of the server, without a path.');
       }
+      if (apiBase !== parsed.origin) clearNativeSession();
       apiBase = parsed.origin;
       localStorage.setItem(API_BASE_KEY, apiBase);
-      sessionStorage.removeItem('khata-session-token');
-      const session = await api('/api/session');
-      if (session.role === 'agent') showAgent();
-      else if (session.role === 'collector') showCollector();
-      else if (session.role === 'subscriber') showSubscriber();
-      else showLogin('', 'subscriber');
+      await restoreSession();
     } catch (error) {
       showMessage('server-setup-message', error.message || 'Could not connect to that server.');
     } finally {
@@ -1150,11 +1180,11 @@
     const previousRole = currentRole;
     try {
       await api('/api/logout', { method: 'POST', body: '{}' });
-      if (isNativeApp) sessionStorage.removeItem('khata-session-token');
-      showLogin('', previousRole === 'agent' ? 'agent' : 'subscriber');
+      clearNativeSession();
+      showLogin('', previousRole);
     } catch (error) {
       if (/session expired|please sign in/i.test(error.message)) {
-        if (isNativeApp) sessionStorage.removeItem('khata-session-token');
+        clearNativeSession();
         return showLogin('Your session expired. Please sign in again.', previousRole);
       }
       showMessage(previousRole === 'agent' ? 'agent-error' :
@@ -1187,11 +1217,6 @@
   if (isNativeApp && !apiBase) {
     showServerSetup();
   } else {
-    api('/api/session').then((session) => {
-      if (session.role === 'agent') showAgent();
-      else if (session.role === 'collector') showCollector();
-      else if (session.role === 'subscriber') showSubscriber();
-      else showLogin('', 'subscriber');
-    }).catch(() => showLogin('', 'subscriber'));
+    restoreSession().catch(() => showLogin());
   }
 })();
