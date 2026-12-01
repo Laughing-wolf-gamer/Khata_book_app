@@ -15,6 +15,13 @@
   let currentRole = '';
   let dashboardTimer = null;
   let agentData = null;
+  let agentCollectorListsData = null;
+  let agentCollectorListsDate = '';
+  let activeAccountTab = 'subscribers';
+  const activeWorkspaceTabs = { agent: 'workspace', collector: 'workspace' };
+  const historyRequestVersions = { agent: 0, collector: 0 };
+  const historyEntries = { agent: [], collector: [] };
+  let collectorListsRequestVersion = 0;
   let subscriberData = null;
   let isLoading = false;
 
@@ -85,6 +92,31 @@
     dashboardTimer = null;
   }
 
+  function setWorkspaceTab(role, tab) {
+    const selectedTab = role === 'agent' && tab === 'lists'
+      ? 'lists'
+      : tab === 'history'
+      ? 'history'
+      : 'workspace';
+    activeWorkspaceTabs[role] = selectedTab;
+    const showWorkspace = selectedTab === 'workspace';
+    const showHistory = selectedTab === 'history';
+    $(`${role}-workspace-tab`).classList.toggle('selected', showWorkspace);
+    $(`${role}-workspace-tab`).setAttribute('aria-selected', String(showWorkspace));
+    $(`${role}-workspace-panel`).hidden = !showWorkspace;
+    $(`${role}-history-tab`).classList.toggle('selected', showHistory);
+    $(`${role}-history-tab`).setAttribute('aria-selected', String(showHistory));
+    $(`${role}-history-panel`).hidden = !showHistory;
+    if (role === 'agent') {
+      const showLists = selectedTab === 'lists';
+      $('agent-lists-tab').classList.toggle('selected', showLists);
+      $('agent-lists-tab').setAttribute('aria-selected', String(showLists));
+      $('agent-collector-lists-panel').hidden = !showLists;
+    }
+    if (showHistory) loadHistory(role);
+    else if (role === 'agent' && selectedTab === 'lists') loadAgentCollectorLists();
+  }
+
   function hideWorkspaces() {
     $('login-view').hidden = true;
     $('server-setup-view').hidden = true;
@@ -125,6 +157,7 @@
     $('account-actions').hidden = false;
     $('server-settings-button').hidden = true;
     $('account-label').textContent = 'Agent';
+    setWorkspaceTab('agent', 'workspace');
     dashboardTimer = window.setInterval(() => {
       if (currentRole === 'agent' && !document.hidden) loadAgentDashboard();
     }, 60000);
@@ -138,6 +171,7 @@
     $('collector-view').hidden = false;
     $('account-actions').hidden = false;
     $('server-settings-button').hidden = true;
+    setWorkspaceTab('collector', 'workspace');
     dashboardTimer = window.setInterval(() => {
       if (currentRole === 'collector' && !document.hidden) loadCollectorDashboard();
     }, 30000);
@@ -162,9 +196,78 @@
     try {
       agentData = await api('/api/admin/dashboard');
       renderAgentDashboard(agentData);
+      if (activeWorkspaceTabs.agent === 'history') loadHistory('agent');
+      else if (activeWorkspaceTabs.agent === 'lists') loadAgentCollectorLists();
     } catch (error) {
       handleLoadError(error, 'agent-error');
     }
+  }
+
+  async function loadAgentCollectorLists() {
+    if (currentRole !== 'agent') return;
+    const version = ++collectorListsRequestVersion;
+    clearMessage('agent-collector-lists-error');
+    const date = $('agent-collector-list-date').value;
+    if (!date) {
+      showMessage('agent-collector-lists-error', 'Choose a payment date.');
+      return;
+    }
+    try {
+      const data = await api(`/api/admin/collector-lists?date=${encodeURIComponent(date)}`);
+      if (version === collectorListsRequestVersion) {
+        agentCollectorListsDate = date;
+        renderAgentCollectorLists(data);
+      }
+    } catch (error) {
+      if (version === collectorListsRequestVersion) {
+        handleLoadError(error, 'agent-collector-lists-error');
+      }
+    }
+  }
+
+  function renderAgentCollectorLists(data = agentCollectorListsData) {
+    if (!data) return;
+    agentCollectorListsData = data;
+    const date = agentCollectorListsDate || $('agent-collector-list-date').value;
+    const statusFilter = $('agent-collector-list-status').value;
+    const collectors = data.collectors.filter((collector) => {
+      const collectedCount = collector.subscribers.filter((subscriber) =>
+        subscriber.collection && ['Collected', 'Submitted'].includes(subscriber.collection.status)
+      ).length;
+      const isComplete = collector.subscribers.length > 0 &&
+        collectedCount === collector.subscribers.length;
+      return !statusFilter || (statusFilter === 'active' ? isComplete : !isComplete);
+    });
+    $('agent-collector-lists-note').textContent =
+      `Showing collection status for ${date}. Active means every assigned subscriber has a collected amount; inactive means at least one is pending.`;
+    $('agent-collector-lists').innerHTML = collectors.length
+      ? collectors.map((collector) => {
+        const collectedCount = collector.subscribers.filter((subscriber) =>
+          subscriber.collection && ['Collected', 'Submitted'].includes(subscriber.collection.status)
+        ).length;
+        const isComplete = collector.subscribers.length > 0 &&
+          collectedCount === collector.subscribers.length;
+        const pendingCount = collector.subscribers.length - collectedCount;
+        return `
+        <article class="collector-day-card">
+          <header class="collector-day-heading">
+            <span><strong>${escapeHtml(collector.name)}</strong><small>${escapeHtml(collector.code)}</small></span>
+            <span><span class="badge ${isComplete ? 'badge-submitted' : 'badge-collected'}">${isComplete ? 'Active — all collected' : `Inactive — ${pendingCount} to collect`}</span><small>${collectedCount} collected · ${collector.subscribers.length} assigned</small></span>
+          </header>
+          ${collector.subscribers.length
+            ? `<div class="collector-day-subscribers">${collector.subscribers.map((subscriber) => `
+              <div class="collector-day-subscriber">
+                <span><strong>${escapeHtml(subscriber.name)}</strong><small>${escapeHtml(subscriber.code)} · ${escapeHtml(subscriber.investmentType)}</small></span>
+                ${subscriber.collection && ['Collected', 'Submitted'].includes(subscriber.collection.status)
+                  ? `<span class="collector-day-result"><span class="${getStatusClass(subscriber.collection.status)}">${escapeHtml(formatStatus(subscriber.collection.status))}</span><small>${escapeHtml(subscriber.collection.date)}${subscriber.collection.collectorName ? ` · ${escapeHtml(subscriber.collection.collectorName)}` : ''}</small><strong>${formatAmount(subscriber.collection.amountCents)}</strong></span>`
+                  : `<span class="collector-day-result collector-day-pending">Payment to collect${subscriber.collection ? `<small>${escapeHtml(formatStatus(subscriber.collection.status))} · not counted</small>` : ''}</span>`}
+              </div>
+            `).join('')}</div>`
+            : '<div class="empty-state">No active subscribers are assigned to this collector.</div>'}
+        </article>
+      `;
+      }).join('')
+      : '<div class="empty-state">No collector lists match these filters.</div>';
   }
 
   function collectorOptions(collectors, selectedId = '') {
@@ -182,22 +285,52 @@
       ? `<label class="field"><span>Investment type</span><input name="investmentType" maxlength="80" value="${escapeHtml(account.investmentType)}" required></label>`
       : '';
     return `<article class="account-card">
-      <div class="account-card-heading"><strong>${escapeHtml(account.name)}</strong><span class="${account.active ? 'badge badge-submitted' : 'badge badge-voided'}">${account.active ? 'Active' : 'Inactive'}</span></div>
-      <small>${subscriber ? 'Subscriber' : 'Collector'} · ${escapeHtml(account.code)}</small>
-      <form class="account-edit-form form" data-account-id="${escapeHtml(account.id)}" data-role="${account.role}">
-        <label class="field"><span>Name</span><input name="name" maxlength="100" value="${escapeHtml(account.name)}" required></label>
-        <label class="field"><span>Code</span><input name="code" maxlength="24" value="${escapeHtml(account.code)}" required></label>
-        ${investmentType}
-        ${assignment}
-        <label class="field"><span>Reset PIN <em>optional</em></span><input name="pin" type="password" inputmode="numeric" minlength="6" maxlength="12" autocomplete="new-password"></label>
-        <label class="active-toggle"><input name="active" type="checkbox"${account.active ? ' checked' : ''}> Active account</label>
-        <button class="button button-outline full" type="submit">Save account changes</button>
-      </form>
-      <div class="account-actions-row">
-        <button class="button button-quiet" data-action="change-role" data-account-id="${escapeHtml(account.id)}" data-role="${account.role}" type="button">Make ${subscriber ? 'collector' : 'subscriber'}</button>
-        ${account.active ? `<button class="button button-quiet danger-action" data-action="remove-account" data-account-id="${escapeHtml(account.id)}" type="button">Deactivate</button>` : ''}
-      </div>
+      <details class="account-details">
+        <summary class="account-card-summary">
+          <span class="account-card-title"><strong>${escapeHtml(account.name)}</strong><small>${subscriber ? 'Subscriber' : 'Collector'} · ${escapeHtml(account.code)}</small></span>
+          <span class="${account.active ? 'badge badge-submitted' : 'badge badge-voided'}">${account.active ? 'Active' : 'Inactive'}</span>
+        </summary>
+        <form class="account-edit-form form" data-account-id="${escapeHtml(account.id)}" data-role="${account.role}">
+          <label class="field"><span>Name</span><input name="name" maxlength="100" value="${escapeHtml(account.name)}" required></label>
+          <label class="field"><span>Code</span><input name="code" maxlength="24" value="${escapeHtml(account.code)}" required></label>
+          <label class="field"><span>Phone number <em>optional</em></span><input name="phoneNumber" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" value="${escapeHtml(account.phoneNumber)}"></label>
+          ${investmentType}
+          ${assignment}
+          <label class="field"><span>Reset PIN <em>optional</em></span><input name="pin" type="password" inputmode="numeric" minlength="6" maxlength="12" autocomplete="new-password"></label>
+          <label class="active-toggle"><input name="active" type="checkbox"${account.active ? ' checked' : ''}> Active account</label>
+          <button class="button button-outline full" type="submit">Save account changes</button>
+        </form>
+        <div class="account-actions-row">
+          <button class="button button-quiet" data-action="change-role" data-account-id="${escapeHtml(account.id)}" data-role="${account.role}" type="button">Make ${subscriber ? 'collector' : 'subscriber'}</button>
+          ${account.active ? `<button class="button button-quiet danger-action" data-action="remove-account" data-account-id="${escapeHtml(account.id)}" type="button">Deactivate</button>` : ''}
+        </div>
+      </details>
     </article>`;
+  }
+
+  function setAgentAccountTab(tab) {
+    activeAccountTab = tab === 'collectors' ? 'collectors' : 'subscribers';
+    const showSubscribers = activeAccountTab === 'subscribers';
+    $('agent-subscribers-tab').classList.toggle('selected', showSubscribers);
+    $('agent-subscribers-tab').setAttribute('aria-selected', String(showSubscribers));
+    $('agent-subscribers-panel').hidden = !showSubscribers;
+    $('agent-collectors-tab').classList.toggle('selected', !showSubscribers);
+    $('agent-collectors-tab').setAttribute('aria-selected', String(!showSubscribers));
+    $('agent-collectors-panel').hidden = showSubscribers;
+  }
+
+  function updateBulkAssignmentCount() {
+    const selected = document.querySelectorAll(
+      '#bulk-assignment-subscriber-list input[name="subscriberIds"]:checked'
+    ).length;
+    $('bulk-assignment-count').textContent = `${selected} selected`;
+  }
+
+  function filterBulkAssignmentSubscribers() {
+    const search = $('bulk-assignment-search').value.trim().toLowerCase();
+    document.querySelectorAll('.bulk-assignment-option').forEach((option) => {
+      option.hidden = !option.dataset.search.includes(search);
+    });
   }
 
   function renderAgentDashboard(data) {
@@ -212,16 +345,39 @@
         `<option value="${escapeHtml(account.id)}">${escapeHtml(account.name)} · ${escapeHtml(account.code)}</option>`
       ).join('');
     $('new-subscriber-collector').innerHTML = collectorOptions(data.collectors.filter((account) => account.active));
+    const activeCollectors = data.collectors.filter((account) => account.active);
+    $('bulk-assignment-panel').hidden = !activeCollectors.length || !activeSubscribers.length;
+    $('bulk-assignment-collector').innerHTML = activeCollectors.map((collector) =>
+      `<option value="${escapeHtml(collector.id)}">${escapeHtml(collector.name)} · ${escapeHtml(collector.code)}</option>`
+    ).join('');
+    $('bulk-assignment-subscriber-list').innerHTML = activeSubscribers.map((subscriber) => {
+      const currentCollector = data.collectors.find(
+        (collector) => collector.id === subscriber.collectorId
+      );
+      const assignment = currentCollector
+        ? `Assigned: ${currentCollector.name}`
+        : 'Unassigned';
+      return `<label class="bulk-assignment-option" data-search="${escapeHtml(`${subscriber.name} ${subscriber.code}`.toLowerCase())}">
+        <input type="checkbox" name="subscriberIds" value="${escapeHtml(subscriber.id)}">
+        <span><strong>${escapeHtml(subscriber.name)}</strong><small>${escapeHtml(subscriber.code)} · ${escapeHtml(assignment)}</small></span>
+      </label>`;
+    }).join('');
+    $('bulk-assignment-search').value = '';
+    updateBulkAssignmentCount();
+    filterBulkAssignmentSubscribers();
     $('edit-entry-subscriber').innerHTML = activeSubscribers.map((account) =>
       `<option value="${escapeHtml(account.id)}">${escapeHtml(account.name)} · ${escapeHtml(account.code)}</option>`
     ).join('');
 
+    $('subscriber-tab-count').textContent = String(data.subscribers.length);
+    $('collector-tab-count').textContent = String(data.collectors.length);
     $('subscriber-list').innerHTML = data.subscribers.length
       ? data.subscribers.map((account) => renderAccountCard(account, data.collectors)).join('')
       : '<div class="empty-state">No subscriber accounts yet.</div>';
     $('collector-list').innerHTML = data.collectors.length
       ? data.collectors.map((account) => renderAccountCard(account, data.collectors)).join('')
       : '<div class="empty-state">No collectors yet. Create one above.</div>';
+    setAgentAccountTab(activeAccountTab);
 
     $('agent-entries').innerHTML = data.transactions.length
       ? data.transactions.map((entry) => {
@@ -269,6 +425,7 @@
         const account = {
           name: fields.get('name'),
           code: fields.get('code'),
+          phoneNumber: fields.get('phoneNumber'),
           active: fields.get('active') === 'on'
         };
         if (form.dataset.role === 'subscriber') {
@@ -360,8 +517,9 @@
   async function loadCollectorDashboard() {
     clearMessage('collector-error');
     try {
-      const data = await api('/api/collector/dashboard');
+      const data = await api(`/api/collector/dashboard?date=${encodeURIComponent(localDateValue())}`);
       renderCollectorDashboard(data);
+      if (activeWorkspaceTabs.collector === 'history') loadHistory('collector');
     } catch (error) {
       handleLoadError(error, 'collector-error');
     }
@@ -375,20 +533,27 @@
     const todayValue = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
     $('collector-subscribers').innerHTML = data.subscribers.length
       ? data.subscribers.map((subscriber) => `
-        <article class="collector-subscriber-card">
-          <div class="collector-subscriber-heading"><strong>${escapeHtml(subscriber.name)}</strong><small>${escapeHtml(subscriber.code)} · ${escapeHtml(subscriber.investmentType)}</small></div>
+        <details class="collector-subscriber-row">
+          <summary class="collector-subscriber-summary">
+            <span class="collector-subscriber-heading"><strong>${escapeHtml(subscriber.name)}</strong><small>${escapeHtml(subscriber.code)} · ${escapeHtml(subscriber.investmentType)}</small></span>
+            <span class="collector-row-action">Record collection <span aria-hidden="true">+</span></span>
+          </summary>
           <form class="collector-entry-form form" data-subscriber-id="${escapeHtml(subscriber.id)}">
-            <div class="form-row">
+            <div class="collector-entry-fields">
               <label class="field"><span>Amount collected</span><input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" required></label>
               <label class="field"><span>Date</span><input name="date" type="date" value="${todayValue}" required></label>
+              <label class="field"><span>Status</span><select name="status"><option value="Collected">Collected</option></select></label>
             </div>
-            <label class="field"><span>Status set once</span><select name="status"><option value="Collected">Collected</option></select></label>
-            <label class="field"><span>Note <em>optional</em></span><input name="note" maxlength="200"></label>
-            <button class="button button-primary full" type="submit">Save collection</button>
+            <div class="collector-entry-footer">
+              <label class="field"><span>Note <em>optional</em></span><input name="note" maxlength="200"></label>
+              <button class="button button-primary collector-save-button" type="submit">Save collection</button>
+            </div>
           </form>
-        </article>
+        </details>
       `).join('')
-      : '<div class="empty-state">The agent has not assigned subscribers to your collection list.</div>';
+      : `<div class="empty-state">${data.assignedSubscriberCount
+        ? 'All assigned subscribers already have a collection recorded for today.'
+        : 'The agent has not assigned subscribers to your collection list.'}</div>`;
 
     $('collector-entries').innerHTML = data.transactions.length
       ? data.transactions.map((entry) => `
@@ -428,6 +593,124 @@
         }
       });
     });
+  }
+
+  function historyDateRange(role) {
+    const prefix = `${role}-history`;
+    const period = $(`${prefix}-period`).value;
+    const end = new Date();
+    end.setHours(0, 0, 0, 0);
+    if (period === 'all') return {};
+    if (period === 'custom') {
+      const from = $(`${prefix}-from`).value;
+      const to = $(`${prefix}-to`).value;
+      if (!from || !to || from > to) {
+        throw new Error('Choose a valid date range with the start on or before the end.');
+      }
+      return { from, to };
+    }
+
+    const start = new Date(end);
+    const days = { '7d': 7, '30d': 30 }[period];
+    if (days) {
+      start.setDate(start.getDate() - days + 1);
+    } else {
+      const months = { '3m': 3, '6m': 6, '12m': 12 }[period];
+      if (!months) throw new Error('Choose a valid history period.');
+      const day = start.getDate();
+      start.setDate(1);
+      start.setMonth(start.getMonth() - months);
+      const lastDay = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+      start.setDate(Math.min(day, lastDay));
+    }
+    return { from: localDateString(start), to: localDateString(end) };
+  }
+
+  function localDateString(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  }
+
+  async function loadHistory(role) {
+    if (currentRole !== role) return;
+    const prefix = `${role}-history`;
+    const version = ++historyRequestVersions[role];
+    clearMessage(`${prefix}-error`);
+    const button = $(`${prefix}-filter`).querySelector('button[type="submit"]');
+    let range;
+    try {
+      range = historyDateRange(role);
+    } catch (error) {
+      showMessage(`${prefix}-error`, error.message);
+      return;
+    }
+
+    const query = new URLSearchParams(range).toString();
+    button.disabled = true;
+    try {
+      const endpoint = role === 'agent' ? '/api/admin/history' : '/api/collector/history';
+      if (role === 'agent') {
+        const minimum = parseFilterAmount($('agent-history-amount-min').value);
+        const maximum = parseFilterAmount($('agent-history-amount-max').value);
+        if (Number.isNaN(minimum) || Number.isNaN(maximum) ||
+            (minimum != null && maximum != null && minimum > maximum)) {
+          throw new Error('Enter a valid minimum and maximum amount.');
+        }
+      }
+      const data = await api(`${endpoint}${query ? `?${query}` : ''}`);
+      if (version === historyRequestVersions[role]) renderHistory(role, data.entries);
+    } catch (error) {
+      if (version === historyRequestVersions[role]) {
+        handleLoadError(error, `${prefix}-error`);
+      }
+    } finally {
+      if (version === historyRequestVersions[role]) button.disabled = false;
+    }
+  }
+
+  function renderHistory(role, entries = historyEntries[role]) {
+    const prefix = `${role}-history`;
+    historyEntries[role] = entries;
+    let filteredEntries = entries;
+    if (role === 'agent') {
+      const search = $('agent-history-search').value.trim().toLocaleLowerCase();
+      const minimum = parseFilterAmount($('agent-history-amount-min').value);
+      const maximum = parseFilterAmount($('agent-history-amount-max').value);
+      filteredEntries = entries.filter((entry) =>
+        (!search || `${entry.subscriberName} ${entry.subscriberCode}`.toLocaleLowerCase().includes(search)) &&
+        (minimum == null || entry.amountCents >= minimum) &&
+        (maximum == null || entry.amountCents <= maximum)
+      );
+    }
+    const hasSearchFilters = role === 'agent' && (
+      $('agent-history-search').value.trim() ||
+      $('agent-history-amount-min').value ||
+      $('agent-history-amount-max').value
+    );
+    $(`${prefix}-count`).textContent = hasSearchFilters
+      ? `${filteredEntries.length} of ${entries.length} records`
+      : `${entries.length} ${entries.length === 1 ? 'record' : 'records'}`;
+    $(`${prefix}-entries`).innerHTML = filteredEntries.length
+      ? filteredEntries.map((entry) => {
+        const source = role === 'collector'
+          ? 'Collector collection'
+          : entry.source === 'upi'
+          ? 'UPI payment report'
+          : entry.source === 'collector'
+          ? `Collector collection${entry.collectorName ? ` · ${entry.collectorName}` : ''}`
+          : 'Agent entry';
+        const details = [
+          entry.note,
+          entry.paymentReference ? `UPI ref: ${entry.paymentReference}` : ''
+        ].filter(Boolean).join(' · ');
+        const sourceDetails = `${source}${entry.archived ? ' · Archived' : ''}`;
+        return `<article class="entry-card history-entry-card">
+          <div class="entry-person"><strong>${escapeHtml(entry.subscriberName)}</strong><small>${escapeHtml(entry.subscriberCode)} · ${escapeHtml(sourceDetails)}</small></div>
+          <div class="entry-meta">${escapeHtml(entry.date)}${details ? `<small>${escapeHtml(details)}</small>` : ''}</div>
+          <div class="entry-amount">${formatAmount(entry.amountCents)}</div>
+          <div class="entry-status"><span class="${getStatusClass(entry.status)}">${escapeHtml(formatStatus(entry.status))}</span></div>
+        </article>`;
+      }).join('')
+      : '<div class="empty-state">No collection records match the selected filters.</div>';
   }
 
   async function loadSubscriberLedger() {
@@ -583,6 +866,7 @@
   $('subscriber-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     clearMessage('subscriber-message');
+    clearMessage('agent-action-message');
     const form = event.currentTarget;
     const button = form.querySelector('button[type="submit"]');
     button.disabled = true;
@@ -592,13 +876,16 @@
         body: JSON.stringify({
           name: $('new-name').value,
           code: $('new-code').value,
+          phoneNumber: $('new-phone').value,
           investmentType: $('new-investment').value,
           pin: $('new-pin').value,
           collectorId: $('new-subscriber-collector').value
         })
       });
       form.reset();
-      showMessage('subscriber-message', 'Subscriber account created.', 'success');
+      $('subscriber-dialog').close();
+      clearMessage('subscriber-message');
+      showMessage('agent-action-message', 'Subscriber account created.', 'success');
       await loadAgentDashboard();
     } catch (error) {
       showMessage('subscriber-message', error.message);
@@ -610,6 +897,7 @@
   $('collector-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     clearMessage('collector-create-message');
+    clearMessage('agent-action-message');
     const form = event.currentTarget;
     const button = form.querySelector('button[type="submit"]');
     button.disabled = true;
@@ -619,11 +907,14 @@
         body: JSON.stringify({
           name: $('new-collector-name').value,
           code: $('new-collector-code').value,
+          phoneNumber: $('new-collector-phone').value,
           pin: $('new-collector-pin').value
         })
       });
       form.reset();
-      showMessage('collector-create-message', 'Collector account created.', 'success');
+      $('collector-dialog').close();
+      clearMessage('collector-create-message');
+      showMessage('agent-action-message', 'Collector account created.', 'success');
       await loadAgentDashboard();
     } catch (error) {
       showMessage('collector-create-message', error.message);
@@ -632,9 +923,63 @@
     }
   });
 
+  $('bulk-assignment-search').addEventListener('input', filterBulkAssignmentSubscribers);
+  $('bulk-assignment-subscriber-list').addEventListener('change', updateBulkAssignmentCount);
+  $('bulk-select-visible').addEventListener('click', () => {
+    document.querySelectorAll('.bulk-assignment-option:not([hidden]) input[name="subscriberIds"]')
+      .forEach((checkbox) => { checkbox.checked = true; });
+    updateBulkAssignmentCount();
+  });
+  $('bulk-clear-selection').addEventListener('click', () => {
+    document.querySelectorAll('#bulk-assignment-subscriber-list input[name="subscriberIds"]')
+      .forEach((checkbox) => { checkbox.checked = false; });
+    updateBulkAssignmentCount();
+  });
+  $('bulk-assignment-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    clearMessage('bulk-assignment-message');
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const subscriberIds = new FormData(form).getAll('subscriberIds');
+    if (!subscriberIds.length) {
+      showMessage('bulk-assignment-message', 'Select at least one subscriber.');
+      return;
+    }
+
+    const collectorOption = $('bulk-assignment-collector').selectedOptions[0];
+    const collectorName = collectorOption ? collectorOption.textContent : 'the collector';
+    button.disabled = true;
+    try {
+      const result = await api(
+        `/api/admin/collectors/${encodeURIComponent($('bulk-assignment-collector').value)}/assignments`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ subscriberIds })
+        }
+      );
+      form.reset();
+      await loadAgentDashboard();
+      const assigned = result.assignedCount;
+      const alreadyAssigned = result.alreadyAssignedCount;
+      const message = assigned
+        ? `${assigned} subscriber${assigned === 1 ? '' : 's'} assigned to ${collectorName}.${alreadyAssigned ? ` ${alreadyAssigned} already assigned.` : ''}`
+        : `All ${alreadyAssigned} selected subscribers are already assigned to ${collectorName}.`;
+      showMessage(
+        'bulk-assignment-message',
+        message,
+        'success'
+      );
+    } catch (error) {
+      showMessage('bulk-assignment-message', error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   $('entry-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     clearMessage('entry-message');
+    clearMessage('agent-action-message');
     const form = event.currentTarget;
     const button = form.querySelector('button[type="submit"]');
     button.disabled = true;
@@ -650,9 +995,11 @@
           requestId: createRequestId()
         })
       });
-      $('entry-amount').value = '';
-      $('entry-note').value = '';
-      showMessage('entry-message', 'Contribution saved to the ledger.', 'success');
+      form.reset();
+      $('entry-date').value = localDateValue();
+      $('entry-dialog').close();
+      clearMessage('entry-message');
+      showMessage('agent-action-message', 'Contribution saved to the ledger.', 'success');
       await loadAgentDashboard();
     } catch (error) {
       showMessage('entry-message', error.message);
@@ -687,6 +1034,48 @@
   });
 
   $('cancel-edit-entry').addEventListener('click', () => $('edit-entry-dialog').close());
+  $('agent-subscribers-tab').addEventListener('click', () => setAgentAccountTab('subscribers'));
+  $('agent-collectors-tab').addEventListener('click', () => setAgentAccountTab('collectors'));
+  $('agent-workspace-tab').addEventListener('click', () => setWorkspaceTab('agent', 'workspace'));
+  $('agent-history-tab').addEventListener('click', () => setWorkspaceTab('agent', 'history'));
+  $('agent-lists-tab').addEventListener('click', () => setWorkspaceTab('agent', 'lists'));
+  $('collector-workspace-tab').addEventListener('click', () => setWorkspaceTab('collector', 'workspace'));
+  $('collector-history-tab').addEventListener('click', () => setWorkspaceTab('collector', 'history'));
+  $('agent-collector-list-filter').addEventListener('submit', (event) => {
+    event.preventDefault();
+    loadAgentCollectorLists();
+  });
+  $('agent-collector-list-status').addEventListener('change', () => renderAgentCollectorLists());
+  [
+    ['open-subscriber-dialog', 'subscriber-dialog', 'subscriber-message'],
+    ['open-collector-dialog', 'collector-dialog', 'collector-create-message'],
+    ['open-entry-dialog', 'entry-dialog', 'entry-message']
+  ].forEach(([buttonId, dialogId, messageId]) => {
+    $(buttonId).addEventListener('click', () => {
+      clearMessage('agent-action-message');
+      clearMessage(messageId);
+      if (dialogId === 'entry-dialog') $('entry-date').value = localDateValue();
+      $(dialogId).showModal();
+    });
+  });
+  document.querySelectorAll('[data-close-dialog]').forEach((button) => {
+    button.addEventListener('click', () => {
+      $(button.dataset.closeDialog).close();
+    });
+  });
+  ['agent', 'collector'].forEach((role) => {
+    const prefix = `${role}-history`;
+    $(`${prefix}-filter`).addEventListener('submit', (event) => {
+      event.preventDefault();
+      loadHistory(role);
+    });
+    $(`${prefix}-period`).addEventListener('change', () => {
+      const custom = $(`${prefix}-period`).value === 'custom';
+      $(`${prefix}-custom-range`).hidden = !custom;
+      $(`${prefix}-from`).required = custom;
+      $(`${prefix}-to`).required = custom;
+    });
+  });
   $('refresh-agent').addEventListener('click', loadAgentDashboard);
   $('refresh-collector').addEventListener('click', loadCollectorDashboard);
   $('refresh-subscriber').addEventListener('click', loadSubscriberLedger);
@@ -775,8 +1164,7 @@
   });
 
   function localDateValue() {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    return localDateString(new Date());
   }
 
   document.addEventListener('visibilitychange', () => {
@@ -788,6 +1176,7 @@
 
   $('entry-date').value = localDateValue();
   $('payment-report-date').value = localDateValue();
+  $('agent-collector-list-date').value = localDateValue();
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch((error) => {

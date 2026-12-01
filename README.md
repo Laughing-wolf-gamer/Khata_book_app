@@ -68,8 +68,8 @@ Free-service availability and limits can change. Render free services may spin d
 
 ## Roles and ledger rules
 
-- **Agent:** signs in with server-configured credentials; creates and manages subscriber and collector accounts, assigns a collector to a subscriber, records contributions, and edits statuses or other entry details. Deactivation hides an account from active use but preserves its ledger history. Only one collector can be assigned to a subscriber at a time.
-- **Collector:** signs in with the code and PIN created by the agent. The collection list contains only active subscribers assigned to that collector. A collector can record a collection once; saved records are read-only to collectors and can be corrected only by the agent.
+- **Agent:** signs in with server-configured credentials; creates and manages subscriber and collector accounts (including their optional phone numbers), assigns multiple existing subscribers to a collector in one action, records contributions, and edits statuses or other entry details. The Agent History tab filters by period or custom dates and supports subscriber name/code and minimum/maximum amount searches; archived entries remain visible there for audit. The Collector lists tab filters by payment date and list status: **Active** means every currently assigned active subscriber has a non-archived collector entry for that date, while **Inactive** means at least one subscriber is still pending. Bulk assignment can reassign subscribers from another collector. Deactivation hides an account from active use but preserves its ledger history. Only one collector can be assigned to a subscriber at a time.
+- **Collector:** signs in with the code and PIN created by the agent. The collection list contains only active subscribers assigned to that collector who do not yet have a collection recorded for the selected date. After a successful collection, that subscriber is removed from that day's list and reappears on later days. The server prevents a second collection for the same subscriber and date. Saved records are read-only to collectors and can be corrected only by the agent. The collector-only History tab shows that collector's records with period and custom date filters.
 - **Subscriber:** signs in with the code and PIN created by the agent. They can view, filter, and sort only their own lifetime ledger. They cannot change or remove records.
 - Only **Submitted** entries count toward the subscriber's submitted balance. **Collected** entries are awaiting submission; **Payment reported** entries await agent verification; **Voided** entries do not count.
 - UPI uses one shared agent QR. A subscriber must report the amount, date, and transaction reference after paying. This creates a pending report; a static QR does not confirm bank transfers. The agent must verify the payment and mark it Submitted.
@@ -79,5 +79,6 @@ This is an agent-maintained record, not an official Post Office statement or a b
 ## Access and data protection
 
 - Subscriber and collector APIs require sign-in and enforce role-based access on the server. Do not expose account PINs or agent credentials.
+- Account phone numbers are only returned to the agent dashboard; subscriber and collector responses do not include them.
 - Use HTTPS, restrict database access, keep the MongoDB URI private, and configure backups appropriate to your Atlas plan.
 - Review local privacy, recordkeeping, and financial-service requirements before using this app with real subscribers.
