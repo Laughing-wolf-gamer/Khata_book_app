@@ -52,6 +52,7 @@ function createModels(connection) {
     amountCents: { type: Number, required: true, min: 1 },
     note: { type: String, default: '' },
     paymentReference: { type: String, default: '' },
+    reportedUpiReference: { type: String, select: false },
     paymentMode: { type: String, enum: PAYMENT_MODES },
     createdAt: { type: Date, required: true },
     statusHistory: { type: [statusHistorySchema], required: true },
@@ -60,6 +61,7 @@ function createModels(connection) {
   entrySchema.index({ subscriberId: 1, entryDate: -1, createdAt: -1 });
   entrySchema.index({ collectorId: 1, entryDate: -1, createdAt: -1 });
   entrySchema.index({ collectionKey: 1 }, { unique: true, sparse: true });
+  entrySchema.index({ reportedUpiReference: 1 }, { unique: true, sparse: true });
 
   const collectionRowSchema = new mongoose.Schema({
     paymentMode: { type: String, enum: PAYMENT_MODES },
@@ -606,22 +608,33 @@ function createApp(options = {}) {
       return response.json({ ok: true, id: String(existing._id) });
     }
 
+    if (await models.LedgerEntry.exists({
+      source: 'upi', requestId: { $ne: requestId }, paymentReference: new RegExp(`^${paymentReference}$`, 'i')
+    })) {
+      throw new HttpError(409, 'This UPI transaction reference has already been reported.');
+    }
+
     const createdAt = new Date();
     try {
       const entry = await models.LedgerEntry.create({
         requestId,
         subscriberId: request.auth.accountId,
         source: 'upi',
+        paymentMode: 'online',
+        reportedUpiReference: paymentReference.toUpperCase(),
         entryDate: date,
         amountCents,
         paymentReference,
         note: '',
         createdAt,
-        statusHistory: [{ status: 'PaymentReported', changedAt: createdAt }]
+        statusHistory: [{ status: 'Submitted', changedAt: createdAt }]
       });
       response.status(201).json({ ok: true, id: String(entry._id) });
     } catch (error) {
       if (error.code !== 11000) throw error;
+      if (error.keyPattern?.reportedUpiReference && !await models.LedgerEntry.exists({ requestId })) {
+        throw new HttpError(409, 'This UPI transaction reference has already been reported.');
+      }
       const duplicate = await models.LedgerEntry.findOne({ requestId })
         .select('_id subscriberId source')
         .lean();

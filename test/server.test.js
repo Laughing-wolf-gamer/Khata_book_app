@@ -395,6 +395,11 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
     }
   });
   assert.equal(paymentReport.response.status, 201);
+  const duplicateReport = await request('/api/me/payment-reports', {
+    method: 'POST', cookie: otherCookie,
+    body: { amount: '40.00', date: '2026-12-01', paymentReference: '123456789012', requestId: crypto.randomUUID() }
+  });
+  assert.equal(duplicateReport.response.status, 409);
   const agentHistory = await request(
     '/api/admin/history?from=2026-12-01&to=2026-12-01',
     { cookie: agentCookie }
@@ -430,9 +435,9 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   assert.equal(agentHistoryInvalidDate.response.status, 400);
   const reportedLedger = await request('/api/me', { cookie: subscriberCookie });
   assert.equal(reportedLedger.body.entries.length, 3);
-  assert.equal(reportedLedger.body.balanceCents, 0);
-  assert.equal(reportedLedger.body.lifetimeInstallmentCents, 4050);
-  assert.equal(reportedLedger.body.entries[0].status, 'PaymentReported');
+  assert.equal(reportedLedger.body.balanceCents, 4000);
+  assert.equal(reportedLedger.body.lifetimeInstallmentCents, 8050);
+  assert.equal(reportedLedger.body.entries.find((entry) => entry.id === paymentReport.body.id).status, 'Submitted');
 
   const agentDashboard = await request('/api/admin/dashboard', { cookie: agentCookie });
   assert.equal(agentDashboard.response.status, 200);
@@ -448,15 +453,8 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   assert.equal(Object.hasOwn(
     agentDashboard.body.subscribers.find((item) => item.id === subscriberId), 'collectorId'
   ), false);
-  assert.equal(agentDashboard.body.paymentReportedCents, 4000);
-  const agentCanVerify = await request(`/api/admin/entries/${paymentReport.body.id}/status`, {
-    method: 'PATCH',
-    cookie: agentCookie,
-    body: { status: 'Submitted' }
-  });
-  assert.equal(agentCanVerify.response.status, 200);
-  const verifiedLedger = await request('/api/me', { cookie: subscriberCookie });
-  assert.equal(verifiedLedger.body.balanceCents, 4000);
+  assert.equal(agentDashboard.body.paymentReportedCents, 0);
+  assert.equal(agentDashboard.body.submittedCents, 4000);
 
   const agentCanCorrectCollectorEntry = await request(`/api/admin/entries/${collectionId}`, {
     method: 'PATCH',

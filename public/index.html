@@ -92,7 +92,7 @@
           <article class="summary-card"><span class="summary-icon green" aria-hidden="true">↗</span><div><span class="summary-label">Active customers</span><strong id="summary-subscribers">0</strong></div></article>
           <article class="summary-card"><span class="summary-icon blue" aria-hidden="true">✓</span><div><span class="summary-label">Marked submitted</span><strong id="summary-submitted">0.00</strong></div></article>
           <article class="summary-card"><span class="summary-icon amber" aria-hidden="true">◷</span><div><span class="summary-label">Collected, pending</span><strong id="summary-pending">0.00</strong></div></article>
-          <article class="summary-card"><span class="summary-icon amber" aria-hidden="true">₹</span><div><span class="summary-label">UPI reports to verify</span><strong id="summary-payment-reports">0.00</strong></div></article>
+          <article class="summary-card"><span class="summary-icon amber" aria-hidden="true">₹</span><div><span class="summary-label">Pending UPI reports</span><strong id="summary-payment-reports">0.00</strong></div></article>
         </div>
 
         <div class="agent-actions" aria-label="Agent actions">
@@ -221,13 +221,14 @@
         </section>
         <section class="panel subscriber-filters">
           <div class="public-filter-grid subscriber-filter-grid">
-            <label class="field"><span>Status</span><select id="subscriber-status-filter"><option value="">All statuses</option><option>Collected</option><option>Submitted</option><option>PaymentReported</option><option>Voided</option></select></label>
+            <label class="field"><span>Payment mode</span><select id="subscriber-mode-filter"><option value="">All modes</option><option value="cash">Cash</option><option value="online">Online</option><option value="unspecified">Unspecified</option></select></label>
             <label class="field"><span>Sort groups by</span><select id="subscriber-sort"><option value="date-desc">Date: newest first</option><option value="date-asc">Date: oldest first</option><option value="amount-desc">Total: high to low</option><option value="amount-asc">Total: low to high</option></select></label>
             <button id="clear-subscriber-filters" class="button button-outline" type="button">Clear filters</button>
           </div>
         </section>
         <section class="panel history-panel">
           <div class="section-heading"><span class="section-number">✦</span><div><h2>My contribution history</h2></div></div>
+          <p id="subscriber-mode-total" class="history-count" aria-live="polite"></p>
           <div id="subscriber-entries" class="entry-list"></div>
           <nav id="subscriber-pagination" class="subscriber-pagination" aria-label="Contribution history pages" hidden>
             <button id="subscriber-page-previous" class="button button-outline" type="button">Previous</button>
@@ -237,20 +238,23 @@
           <div id="subscriber-error" class="message error" role="alert" hidden></div>
         </section>
         <section id="upi-payment-panel" class="panel section-panel" hidden>
-          <div class="section-heading"><span class="section-number">₹</span><div><h2>Pay by UPI</h2><p>Scan the shared agent QR, then report your payment. The agent verifies it before it counts as submitted.</p></div></div>
+          <div class="section-heading"><span class="section-number">₹</span><div><h2>Pay by UPI</h2><p>Pay using the agent’s QR, then enter the amount and transaction reference to record it as Online.</p></div></div>
           <div id="upi-configured-view" class="upi-layout" hidden>
-            <div class="upi-qr-wrap"><img id="upi-qr-image" alt="Shared UPI payment QR code"><strong id="upi-payee-name"></strong><small id="upi-payment-id"></small><small>Enter the installment amount in your UPI app.</small></div>
+            <div class="upi-qr-wrap"><img id="upi-qr-image" alt="Shared UPI payment QR code"><strong id="upi-payee-name"></strong><small id="upi-payment-id"></small><small>Enter the installment amount in your UPI app.</small>
+              <a id="save-upi-qr" class="button button-outline" download="PO-Agent-UPI-QR.png">Download QR code</a>
+              <div id="save-upi-qr-message" class="message" role="status" hidden></div>
+            </div>
             <form id="payment-report-form" class="form">
               <label class="field"><span>Amount paid</span><input id="payment-report-amount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" required></label>
               <label class="field"><span>Payment date</span><input id="payment-report-date" type="date" required></label>
               <label class="field"><span>UPI transaction reference / UTR</span><input id="payment-report-reference" maxlength="80" required></label>
-              <button class="button button-primary full" type="submit">Report payment for verification</button>
+              <button class="button button-primary full" type="submit">Report online payment</button>
             </form>
           </div>
           <p id="upi-not-configured" class="empty-state" hidden>The agent has not configured UPI payments yet.</p>
           <div id="payment-report-message" class="message" role="status" hidden></div>
         </section>
-        <p class="disclaimer">This is an agent-maintained record, not an official account statement. A UPI payment report remains pending until the agent verifies it. Check your passbook or contact the Post Office for official confirmation.</p>
+        <p class="disclaimer">UPI entries use the details you report. Check your UPI app for the bank’s payment confirmation.</p>
       </section>
 
       <dialog id="subscriber-dialog" class="edit-dialog agent-form-dialog">

@@ -879,6 +879,8 @@
     $('upi-not-configured').hidden = config.available;
     if (config.available) {
       $('upi-qr-image').src = config.qrDataUrl;
+      $('save-upi-qr').href = config.qrDataUrl;
+      $('save-upi-qr').textContent = window.Capacitor?.Plugins?.QrGallery ? 'Save QR to gallery' : 'Download QR code';
       $('upi-payee-name').textContent = config.payeeName;
       $('upi-payment-id').textContent = config.upiId ? `UPI ID ${config.upiId}` : '';
     }
@@ -901,8 +903,8 @@
     $('subscriber-plan').textContent = subscriber.investmentType;
     $('subscriber-code-display').textContent = `Account ${subscriber.code}`;
 
-    const status = $('subscriber-status-filter').value;
-    const entries = status ? data.entries.filter((entry) => entry.status === status) : data.entries;
+    const mode = $('subscriber-mode-filter').value;
+    const entries = mode ? data.entries.filter((entry) => (entry.paymentMode || 'unspecified') === mode) : data.entries;
     const groupsByDate = new Map();
     for (const entry of entries) {
       const date = entry.collectionDay || entry.date;
@@ -914,6 +916,8 @@
       if (entry.status === 'Collected' || entry.status === 'Submitted') group.totalCents += entry.amountCents;
     }
     const groups = [...groupsByDate.values()];
+    const totalCents = groups.reduce((sum, group) => sum + group.totalCents, 0);
+    $('subscriber-mode-total').textContent = `${mode ? formatPaymentMode(mode) : 'All modes'} · Total contributed ${formatAmount(totalCents)}`;
     const sort = $('subscriber-sort').value;
     groups.sort((left, right) => {
       if (sort === 'date-asc') return left.date.localeCompare(right.date);
@@ -1194,14 +1198,14 @@
   });
   $('refresh-subscriber').addEventListener('click', loadSubscriberLedger);
 
-  ['subscriber-status-filter', 'subscriber-sort']
+  ['subscriber-mode-filter', 'subscriber-sort']
     .forEach((id) => $(id).addEventListener('input', () => {
       subscriberPage = 1;
       if (subscriberData) renderSubscriberLedger(subscriberData);
     }));
   $('clear-subscriber-filters').addEventListener('click', () => {
     subscriberPage = 1;
-    $('subscriber-status-filter').value = '';
+    $('subscriber-mode-filter').value = '';
     $('subscriber-sort').value = 'date-desc';
     if (subscriberData) renderSubscriberLedger(subscriberData);
   });
@@ -1212,6 +1216,20 @@
       renderSubscriberLedger(subscriberData);
     });
   }
+
+  $('save-upi-qr').addEventListener('click', async (event) => {
+    const gallery = window.Capacitor?.Plugins?.QrGallery;
+    if (!gallery) return;
+    event.preventDefault();
+    clearMessage('save-upi-qr-message');
+    const png = $('upi-qr-image').getAttribute('src')?.match(/^data:image\/png;base64,(.+)$/)?.[1];
+    try {
+      await gallery.save({ data: png });
+      showMessage('save-upi-qr-message', 'QR code saved to your gallery.', 'success');
+    } catch (error) {
+      showMessage('save-upi-qr-message', error.message);
+    }
+  });
 
   $('payment-report-form').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -1231,7 +1249,7 @@
       });
       event.currentTarget.reset();
       $('payment-report-date').value = localDateValue();
-      showMessage('payment-report-message', 'Payment reported. It will count as submitted after agent verification.', 'success');
+      showMessage('payment-report-message', 'Online payment recorded.', 'success');
       await loadSubscriberLedger();
     } catch (error) {
       showMessage('payment-report-message', error.message);

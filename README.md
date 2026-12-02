@@ -72,7 +72,7 @@ Free-service availability and limits can change. Render free services may spin d
 - **Collector:** sees all active customers. Select a collection day and add each payment with its own payment date and amount. Drafts can be edited or cleared before posting. **Post daily collection** sends the list to the agent and locks it for the collector. The ledger allows one collector payment per customer per payment date. The collector’s **History** tab shows their posted ledger entries.
 - **Customer:** signs in with the code and PIN created by the agent. They can view, filter, and sort their own lifetime ledger.
 - Only **Submitted** entries count toward the customer's submitted balance. **Collected** entries await submission and **Payment reported** entries await agent verification.
-- UPI uses one shared agent QR. Customers report the amount, date, and transaction reference after paying. The agent verifies the payment and marks it Submitted.
+- UPI uses one shared agent QR that customers can save to their Android gallery or download in a browser. After paying, customers report the amount, date, and transaction reference. New reports are recorded immediately as Submitted with the Online payment mode. The ledger records the details provided by the customer.
 
 This is an agent-maintained record, not an official Post Office statement or a banking/payment verification service. Customers should check receipts or passbooks for official confirmation.
 
