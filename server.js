@@ -33,12 +33,10 @@ function createModels(connection) {
     investmentType: { type: String, default: '' },
     pinSalt: { type: String, select: false },
     pinHash: { type: String, select: false },
-    collectorId: { type: mongoose.Schema.Types.ObjectId, ref: 'KhataSubscriber', default: null },
     active: { type: Boolean, default: true, required: true },
     createdAt: { type: Date, required: true }
   }, { versionKey: false });
   subscriberSchema.index({ role: 1, name: 1 });
-  subscriberSchema.index({ collectorId: 1, role: 1, active: 1 });
 
   const entrySchema = new mongoose.Schema({
     requestId: { type: String, required: true, unique: true },
@@ -47,6 +45,7 @@ function createModels(connection) {
     collectionKey: { type: String, select: false },
     source: { type: String, enum: ['agent', 'collector', 'upi'], default: 'agent', required: true },
     entryDate: { type: String, required: true },
+    collectionDay: String,
     amountCents: { type: Number, required: true, min: 1 },
     note: { type: String, default: '' },
     paymentReference: { type: String, default: '' },
@@ -57,6 +56,23 @@ function createModels(connection) {
   entrySchema.index({ subscriberId: 1, entryDate: -1, createdAt: -1 });
   entrySchema.index({ collectorId: 1, entryDate: -1, createdAt: -1 });
   entrySchema.index({ collectionKey: 1 }, { unique: true, sparse: true });
+
+  const collectionRowSchema = new mongoose.Schema({
+    subscriberId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    subscriberName: { type: String, required: true },
+    subscriberCode: { type: String, required: true },
+    entryDate: { type: String, required: true },
+    amountCents: { type: Number, required: true },
+    note: { type: String, default: '' }
+  });
+  const collectionDaySchema = new mongoose.Schema({
+    collectorId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    date: { type: String, required: true },
+    postedAt: { type: Date, default: null },
+    entries: [collectionRowSchema]
+  });
+  collectionDaySchema.index({ collectorId: 1, date: 1 }, { unique: true });
+  collectionDaySchema.index({ date: 1, postedAt: 1 });
 
   const sessionSchema = new mongoose.Schema({
     tokenHash: { type: String, required: true, unique: true },
@@ -72,6 +88,8 @@ function createModels(connection) {
       connection.model('KhataSubscriber', subscriberSchema),
     LedgerEntry: connection.models.KhataLedgerEntry ||
       connection.model('KhataLedgerEntry', entrySchema),
+    CollectionDay: connection.models.KhataCollectionDay ||
+      connection.model('KhataCollectionDay', collectionDaySchema),
     Session: connection.models.KhataSession ||
       connection.model('KhataSession', sessionSchema)
   };
@@ -180,7 +198,6 @@ function safeAccount(row) {
     code: row.code,
     name: row.name,
     investmentType: row.investmentType || '',
-    collectorId: row.collectorId ? String(row.collectorId) : '',
     active: row.active !== false
   };
 }
@@ -244,7 +261,7 @@ function createApp(options = {}) {
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Access-Control-Allow-Credentials', 'true');
       response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-      response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       response.vary('Origin');
     }
     if (request.method === 'OPTIONS') {
@@ -317,14 +334,14 @@ function createApp(options = {}) {
 
   function requireSubscriber(request, response, next) {
     if (request.auth.role !== 'subscriber') {
-      return next(new HttpError(403, 'Sign in with a subscriber account to view this ledger.'));
+      return next(new HttpError(403, 'Sign in with a customer account to view this ledger.'));
     }
     next();
   }
 
   function requireCollector(request, response, next) {
     if (request.auth.role !== 'collector') {
-      return next(new HttpError(403, 'Only the assigned collector can record a collection.'));
+      return next(new HttpError(403, 'Sign in with a collector account to record or view collections.'));
     }
     next();
   }
@@ -339,6 +356,7 @@ function createApp(options = {}) {
         id: String(row._id),
         subscriberId: String(row.subscriberId),
         entryDate: row.entryDate,
+        collectionDay: row.collectionDay || null,
         amountCents: row.amountCents,
         note: row.note,
         paymentReference: row.paymentReference || '',
@@ -391,11 +409,13 @@ function createApp(options = {}) {
       const collector = row.collectorId && collectorById.get(row.collectorId);
       return {
         id: row.id,
+        subscriberId: row.subscriberId,
         subscriberName: subscriber ? subscriber.name : 'Unknown subscriber',
         subscriberCode: subscriber ? subscriber.code : '',
         collectorName: collector ? collector.name : '',
         archived: row.archived,
         date: row.entryDate,
+        collectionDay: row.collectionDay,
         amountCents: row.amountCents,
         note: row.note,
         paymentReference: row.paymentReference,
@@ -435,7 +455,7 @@ function createApp(options = {}) {
         if (validCredentials) subscriberId = account._id;
       }
     } else {
-      throw new HttpError(400, 'Choose agent, collector, or subscriber sign-in.');
+      throw new HttpError(400, 'Choose agent, collector, or customer sign-in.');
     }
 
     if (!validCredentials) {
@@ -496,7 +516,7 @@ function createApp(options = {}) {
   app.get('/api/me', requireAuth, requireSubscriber, asyncRoute(async (request, response, next) => {
     const subscriber = await models.Subscriber.findById(request.auth.subscriberId).lean();
     if (!subscriber || !subscriber.active) {
-      return next(new HttpError(401, 'This subscriber account is inactive.'));
+      return next(new HttpError(401, 'This customer account is inactive.'));
     }
     const entries = await getEntryRows({ subscriberId: subscriber._id });
     const balanceCents = entries.reduce(
@@ -591,51 +611,25 @@ function createApp(options = {}) {
   }));
 
   app.get('/api/collector/dashboard', requireAuth, requireCollector, asyncRoute(async (request, response) => {
-    const date = String(request.query.date || new Date().toISOString().slice(0, 10));
+    const date = String(request.query.date || '');
     if (!validDate(date)) throw new HttpError(400, 'Choose a valid collection date.');
-    const [collector, assignedSubscribers] = await Promise.all([
-      models.Subscriber.findById(request.auth.accountId).select('name code').lean(),
-      models.Subscriber.find({
-        role: 'subscriber',
-        active: true,
-        collectorId: request.auth.accountId
-      }).sort({ name: 1 }).lean()
+    const [collector, subscribers, day] = await Promise.all([
+      models.Subscriber.findById(request.auth.accountId).select('name').lean(),
+      models.Subscriber.find({ role: 'subscriber', active: true })
+        .select('name code investmentType').sort({ name: 1 }).lean(),
+      models.CollectionDay.findOne({ collectorId: request.auth.accountId, date }).lean()
     ]);
-    const subscriberIds = assignedSubscribers.map((subscriber) => subscriber._id);
-    const entries = subscriberIds.length
-      ? await getEntryRows({
-        subscriberId: { $in: subscriberIds },
-        collectorId: request.auth.accountId,
-        source: 'collector'
-      })
-      : [];
-    const collectedSubscriberIds = new Set(subscriberIds.length
-      ? (await models.LedgerEntry.distinct('subscriberId', {
-        source: 'collector',
-        entryDate: date,
-        deletedAt: null,
-        subscriberId: { $in: subscriberIds }
-      })).map(String)
-      : []);
-    const subscriberById = new Map(
-      assignedSubscribers.map((subscriber) => [String(subscriber._id), subscriber])
-    );
     response.json({
       role: 'collector',
       collector: collector ? { id: String(collector._id), name: collector.name } : null,
-      assignedSubscriberCount: assignedSubscribers.length,
-      subscribers: assignedSubscribers
-        .filter((subscriber) => !collectedSubscriberIds.has(String(subscriber._id)))
-        .map(safeAccount),
-      transactions: entries.map((entry) => ({
-        id: entry.id,
-        subscriberId: entry.subscriberId,
-        subscriberName: subscriberById.get(entry.subscriberId).name,
-        date: entry.entryDate,
-        amountCents: entry.amountCents,
-        note: entry.note,
-        status: entry.status
-      }))
+      subscribers: subscribers.map((subscriber) => ({
+        id: String(subscriber._id),
+        name: subscriber.name,
+        code: subscriber.code,
+        investmentType: subscriber.investmentType || ''
+      })),
+      postedAt: day?.postedAt || null,
+      transactions: day?.entries || []
     });
   }));
 
@@ -647,95 +641,154 @@ function createApp(options = {}) {
     response.json({ entries });
   }));
 
-  app.post('/api/collector/entries', requireAuth, requireCollector, asyncRoute(async (request, response) => {
-    const body = request.body || {};
-    const subscriberId = String(body.subscriberId || '');
-    const requestId = String(body.requestId || '');
-    const date = body.date;
-    const note = String(body.note || '').trim();
-    if (!/^[A-Za-z0-9-]{12,64}$/.test(requestId)) throw new HttpError(400, 'Refresh the page and try again.');
+  function collectionDayFilter(request) {
+    const date = request.params.date;
     if (!validDate(date)) throw new HttpError(400, 'Choose a valid collection date.');
+    return { collectorId: request.auth.accountId, date };
+  }
+
+  app.put('/api/collector/days/:date/entries/:id', requireAuth, requireCollector, asyncRoute(async (request, response) => {
+    const day = collectionDayFilter(request);
+    const id = request.params.id;
+    const { subscriberId, entryDate, amount, edit } = request.body || {};
+    const note = String(request.body?.note || '').trim();
+    if (!mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(subscriberId) || !validDate(entryDate)) {
+      throw new HttpError(400, 'Choose a customer and a valid payment date.');
+    }
     if (note.length > 200) throw new HttpError(400, 'Note must be 200 characters or fewer.');
-    if (body.status && body.status !== 'Collected') {
-      throw new HttpError(400, 'Collectors can only record a collection as Collected.');
-    }
-    const amountCents = parseAmountToCents(body.amount);
-    if (!mongoose.isValidObjectId(subscriberId) ||
-        !await models.Subscriber.exists({
-          _id: subscriberId,
-          role: 'subscriber',
-          active: true,
-          collectorId: request.auth.accountId
-        })) {
-      throw new HttpError(403, 'This subscriber is not assigned to your collection list.');
-    }
+    const amountCents = parseAmountToCents(amount);
+    const customer = await models.Subscriber.findOne({ _id: subscriberId, active: true, role: 'subscriber' })
+      .select('name code').lean();
+    if (!customer) throw new HttpError(400, 'Choose an active customer.');
 
-    const existing = await models.LedgerEntry.findOne({ requestId })
-      .select('_id subscriberId collectorId source')
-      .lean();
-    if (existing) {
-      if (String(existing.subscriberId) !== subscriberId ||
-          String(existing.collectorId) !== String(request.auth.accountId) ||
-          existing.source !== 'collector') {
-        throw new HttpError(409, 'This collection record has already been used.');
+    const row = { _id: id, subscriberId, subscriberName: customer.name, subscriberCode: customer.code, entryDate, amountCents, note };
+    if (!edit) {
+      try {
+        await models.CollectionDay.updateOne(day, { $setOnInsert: day }, { upsert: true });
+      } catch (error) {
+        if (error.code !== 11000) throw error;
       }
-      return response.json({ ok: true, id: String(existing._id) });
     }
 
-    const collectionKey = `${subscriberId}:${date}`;
-    const existingCollection = await models.LedgerEntry.findOne({
-      subscriberId,
-      source: 'collector',
-      entryDate: date,
-      deletedAt: null
-    }).select('_id').lean();
-    if (existingCollection) {
-      throw new HttpError(409, 'A collection is already recorded for this subscriber on this date.');
+    const filter = { ...day, postedAt: null };
+    const result = edit
+      ? await models.CollectionDay.updateOne(
+        { ...filter, 'entries._id': id }, { $set: { 'entries.$': row } }
+      )
+      : await models.CollectionDay.updateOne(
+        { ...filter, 'entries._id': { $ne: id }, 'entries.499': { $exists: false } },
+        { $push: { entries: row } }
+      );
+    if (!result.matchedCount) {
+      const existing = await models.CollectionDay.findOne(day).lean();
+      if (existing?.postedAt) throw new HttpError(409, 'This daily collection has already been posted.');
+      if (edit) throw new HttpError(404, 'Collection entry was not found.');
+      if (!existing?.entries.some((item) => String(item._id) === id)) {
+        throw new HttpError(409, 'This daily collection has reached 500 entries.');
+      }
     }
+    response.json({ ok: true });
+  }));
 
-    const createdAt = new Date();
-    try {
-      const entry = await models.LedgerEntry.create({
-        requestId,
-        subscriberId,
-        collectorId: request.auth.accountId,
-        collectionKey,
+  app.delete('/api/collector/days/:date/entries/:id', requireAuth, requireCollector, asyncRoute(async (request, response) => {
+    const day = collectionDayFilter(request);
+    const id = request.params.id;
+    if (!mongoose.isValidObjectId(id)) throw new HttpError(404, 'Collection entry was not found.');
+    const result = await models.CollectionDay.updateOne(
+      { ...day, postedAt: null }, { $pull: { entries: { _id: id } } }
+    );
+    if (!result.matchedCount) throw new HttpError(409, 'This daily collection is unavailable or already posted.');
+    response.json({ ok: true });
+  }));
+
+  app.post('/api/collector/days/:date/post', requireAuth, requireCollector, asyncRoute(async (request, response) => {
+    const filter = collectionDayFilter(request);
+    const postedAt = await models.CollectionDay.db.transaction(async (session) => {
+      const day = await models.CollectionDay.findOne(filter).session(session).lean();
+      if (day?.postedAt) return day.postedAt;
+      if (!day?.entries.length) throw new HttpError(400, 'Add a collection before posting.');
+      const now = new Date();
+      await models.CollectionDay.updateOne(filter, { $set: { postedAt: now } }, { session });
+      await models.LedgerEntry.insertMany(day.entries.map((entry) => ({
+        _id: entry._id,
+        requestId: String(entry._id),
+        subscriberId: entry.subscriberId,
+        collectorId: day.collectorId,
         source: 'collector',
-        entryDate: date,
-        amountCents,
-        note,
-        createdAt,
-        statusHistory: [{ status: 'Collected', changedAt: createdAt }]
-      });
-      response.status(201).json({ ok: true, id: String(entry._id) });
-    } catch (error) {
-      if (error.code !== 11000) throw error;
-      const duplicate = await models.LedgerEntry.findOne({ requestId })
-        .select('_id subscriberId collectorId source')
-        .lean();
-      if (duplicate) {
-        if (String(duplicate.subscriberId) !== subscriberId ||
-            String(duplicate.collectorId) !== String(request.auth.accountId) ||
-            duplicate.source !== 'collector') {
-          throw new HttpError(409, 'This collection record has already been used.');
-        }
-        return response.json({ ok: true, id: String(duplicate._id) });
-      }
-      const conflictingCollection = await models.LedgerEntry.findOne({
-        collectionKey
-      }).select('_id').lean();
-      if (conflictingCollection) {
-        throw new HttpError(409, 'A collection is already recorded for this subscriber on this date.');
+        collectionDay: day.date,
+        collectionKey: `${entry.subscriberId}:${entry.entryDate}`,
+        entryDate: entry.entryDate,
+        amountCents: entry.amountCents,
+        note: entry.note,
+        createdAt: now,
+        statusHistory: [{ status: 'Collected', changedAt: now }]
+      })), { session });
+      return now;
+    }).catch((error) => {
+      if (error.code === 11000) {
+        throw new HttpError(409, 'A payment is duplicated or already posted for this customer and payment date. Review the draft and try again.');
       }
       throw error;
+    });
+    response.json({ postedAt });
+  }));
+
+  app.get('/api/admin/posted-collections', requireAuth, requireAgent, asyncRoute(async (request, response) => {
+    const date = String(request.query.date || '');
+    const search = String(request.query.collector || '').trim().toLowerCase();
+    if (!validDate(date)) throw new HttpError(400, 'Choose a valid collection date.');
+    const [days, legacyEntries] = await Promise.all([
+      models.CollectionDay.find({ date, postedAt: { $ne: null } }).sort({ postedAt: 1 }).lean(),
+      getEntryRows({ source: 'collector', entryDate: date, collectionDay: { $exists: false } })
+    ]);
+    const accountIds = [...days.map((day) => String(day.collectorId)),
+      ...legacyEntries.flatMap((entry) => [entry.collectorId, entry.subscriberId])].filter(Boolean);
+    const accounts = await models.Subscriber.find({ _id: { $in: accountIds } })
+      .select('name code').lean();
+    const accountById = new Map(accounts.map((account) => [String(account._id), account]));
+    const legacyDays = new Map();
+    for (const entry of legacyEntries) {
+      if (entry.status === 'Voided') continue;
+      if (!legacyDays.has(entry.collectorId)) {
+        legacyDays.set(entry.collectorId, { collectorId: entry.collectorId, entries: [], legacy: true });
+      }
+      const customer = accountById.get(entry.subscriberId);
+      legacyDays.get(entry.collectorId).entries.push({
+        subscriberName: customer?.name || 'Customer',
+        subscriberCode: customer?.code || '',
+        entryDate: entry.entryDate,
+        amountCents: entry.amountCents,
+        note: entry.note
+      });
     }
+    const collections = [...days, ...legacyDays.values()].map((day) => {
+      const collectorId = String(day.collectorId);
+      const collector = accountById.get(collectorId);
+      return {
+        collectorId,
+        name: collector?.name || 'Collector',
+        code: collector?.code || '',
+        legacy: Boolean(day.legacy),
+        postedAt: day.postedAt,
+        totalCents: day.entries.reduce((total, row) => total + row.amountCents, 0),
+        entries: day.entries
+      };
+    });
+    response.json({
+      totalCents: collections.reduce((total, collection) => total + collection.totalCents, 0),
+      collections: search ? collections.filter(({ name, code, collectorId }) =>
+        [name, code, collectorId].some((value) => value.toLowerCase().includes(search))
+      ) : collections
+    });
   }));
 
   app.get('/api/admin/dashboard', requireAuth, requireAgent, asyncRoute(async (request, response) => {
-    const [subscribers, collectors, entries] = await Promise.all([
+    const [subscribers, collectors, entries, postedDays] = await Promise.all([
       models.Subscriber.find({ role: 'subscriber' }).sort({ name: 1 }).lean(),
       models.Subscriber.find({ role: 'collector' }).sort({ name: 1 }).lean(),
-      getEntryRows()
+      getEntryRows(),
+      models.CollectionDay.find({ postedAt: { $ne: null } })
+        .select('collectorId date postedAt entries._id').sort({ postedAt: -1, _id: -1 }).lean()
     ]);
     const accountsById = new Map([...subscribers, ...collectors].map((account) => [String(account._id), account]));
     const transactions = entries.map((entry) => {
@@ -753,10 +806,26 @@ function createApp(options = {}) {
         status: entry.status
       };
     });
+    const transactionsById = new Map(transactions.map((entry) => [entry.id, entry]));
+    const postedCollections = postedDays.flatMap((day) => {
+      const activeEntries = day.entries.map((row) => transactionsById.get(String(row._id))).filter(Boolean);
+      if (!activeEntries.length) return [];
+      const collector = accountsById.get(String(day.collectorId));
+      return [{
+        collectorName: collector?.name || 'Collector',
+        collectorCode: collector?.code || '',
+        date: day.date,
+        postedAt: day.postedAt,
+        customerCount: new Set(activeEntries.map((entry) => entry.subscriberId)).size,
+        totalCents: activeEntries.reduce((total, entry) => total + entry.amountCents, 0),
+        entryIds: activeEntries.map((entry) => entry.id)
+      }];
+    });
     response.json({
       subscribers: subscribers.map(safeAgentAccount),
       collectors: collectors.map(safeAgentAccount),
       transactions,
+      postedCollections,
       submittedCents: transactions.reduce(
         (sum, entry) => sum + (entry.status === 'Submitted' ? entry.amountCents : 0),
         0
@@ -777,88 +846,6 @@ function createApp(options = {}) {
     response.json({ entries });
   }));
 
-  app.get('/api/admin/collector-lists', requireAuth, requireAgent, asyncRoute(async (request, response) => {
-    const date = String(request.query.date || '');
-    if (date && !validDate(date)) {
-      throw new HttpError(400, 'Choose a valid payment date.');
-    }
-    const [collectors, subscribers] = await Promise.all([
-      models.Subscriber.find({ role: 'collector', active: true })
-        .select('_id name code')
-        .sort({ name: 1 })
-        .lean(),
-      models.Subscriber.find({
-        role: 'subscriber',
-        active: true,
-        collectorId: { $ne: null }
-      }).sort({ name: 1 }).lean()
-    ]);
-    const subscribersByCollector = new Map(
-      collectors.map((collector) => [String(collector._id), []])
-    );
-    subscribers.forEach((subscriber) => {
-      const assigned = subscribersByCollector.get(String(subscriber.collectorId || ''));
-      if (assigned) assigned.push(subscriber);
-    });
-    const collectorIds = collectors.map((collector) => collector._id);
-    const subscriberIds = subscribers.map((subscriber) => subscriber._id);
-    const latestEntries = collectorIds.length && subscriberIds.length
-      ? await models.LedgerEntry.aggregate([
-        {
-          $match: {
-            subscriberId: { $in: subscriberIds },
-            source: 'collector',
-            deletedAt: null,
-            ...(date ? { entryDate: date } : {})
-          }
-        },
-        { $sort: { entryDate: -1, createdAt: -1 } },
-        {
-          $group: {
-            _id: '$subscriberId',
-            entry: { $first: '$$ROOT' }
-          }
-        }
-      ])
-      : [];
-    const entryCollectorIds = [...new Set(latestEntries
-      .map(({ entry }) => entry.collectorId && String(entry.collectorId))
-      .filter(Boolean))];
-    const entryCollectors = entryCollectorIds.length
-      ? await models.Subscriber.find({ _id: { $in: entryCollectorIds } }).select('_id name').lean()
-      : [];
-    const entryCollectorById = new Map(
-      entryCollectors.map((entryCollector) => [String(entryCollector._id), entryCollector])
-    );
-    const collectionBySubscriber = new Map(latestEntries.map(({ _id, entry }) => {
-      const latestStatus = entry.statusHistory[entry.statusHistory.length - 1];
-      const entryCollector = entry.collectorId && entryCollectorById.get(String(entry.collectorId));
-      return [String(_id), {
-        amountCents: entry.amountCents,
-        status: latestStatus ? latestStatus.status : 'Collected',
-        date: entry.entryDate,
-        collectorName: entryCollector ? entryCollector.name : ''
-      }];
-    }));
-    response.json({
-      collectors: collectors.map((collector) => ({
-        id: String(collector._id),
-        name: collector.name,
-        code: collector.code,
-        subscribers: (subscribersByCollector.get(String(collector._id)) || []).map((subscriber) => {
-          const entry = collectionBySubscriber.get(String(subscriber._id));
-          return {
-            id: String(subscriber._id),
-            name: subscriber.name,
-            code: subscriber.code,
-            investmentType: subscriber.investmentType || '',
-            collection: entry || null
-          };
-        })
-      }))
-    });
-  }));
-
   app.post('/api/admin/subscribers', requireAuth, requireAgent, asyncRoute(async (request, response) => {
     const body = request.body || {};
     const name = String(body.name || '').trim();
@@ -866,17 +853,12 @@ function createApp(options = {}) {
     const investmentType = String(body.investmentType || '').trim();
     const pin = String(body.pin || '');
     const phoneNumber = parsePhoneNumber(body.phoneNumber);
-    const collectorId = String(body.collectorId || '');
     if (!name || name.length > 100) throw new HttpError(400, 'Name is required (100 characters maximum).');
     if (!/^[A-Z0-9-]{4,24}$/.test(code)) throw new HttpError(400, 'Code must be 4-24 letters, numbers, or hyphens.');
     if (!investmentType || investmentType.length > 80) throw new HttpError(400, 'Investment type is required (80 characters maximum).');
     if (!/^\d{6,12}$/.test(pin)) throw new HttpError(400, 'PIN must contain 6-12 digits.');
     if (await models.Subscriber.exists({ code })) {
       throw new HttpError(409, 'That account code is already in use.');
-    }
-    if (collectorId && (!mongoose.isValidObjectId(collectorId) ||
-        !await models.Subscriber.exists({ _id: collectorId, role: 'collector', active: true }))) {
-      throw new HttpError(400, 'Choose an active collector or leave the subscriber unassigned.');
     }
     const salt = crypto.randomBytes(16).toString('hex');
     const subscriber = await models.Subscriber.create({
@@ -887,7 +869,6 @@ function createApp(options = {}) {
       investmentType,
       pinSalt: salt,
       pinHash: hashPin(pin, salt),
-      collectorId: collectorId || null,
       active: true,
       createdAt: new Date()
     });
@@ -915,60 +896,10 @@ function createApp(options = {}) {
       investmentType: '',
       pinSalt: salt,
       pinHash: hashPin(pin, salt),
-      collectorId: null,
       active: true,
       createdAt: new Date()
     });
     response.status(201).json({ collector: safeAccount(collector) });
-  }));
-
-  app.post('/api/admin/collectors/:id/assignments', requireAuth, requireAgent, asyncRoute(async (request, response) => {
-    const collectorId = String(request.params.id || '');
-    const subscriberIds = (request.body || {}).subscriberIds;
-    if (!mongoose.isValidObjectId(collectorId)) throw new HttpError(404, 'Collector was not found.');
-    if (!Array.isArray(subscriberIds) || subscriberIds.length < 1 || subscriberIds.length > 200) {
-      throw new HttpError(400, 'Select between 1 and 200 subscribers.');
-    }
-
-    const ids = subscriberIds.map((id) => String(id));
-    if (new Set(ids).size !== ids.length || ids.some((id) => !mongoose.isValidObjectId(id))) {
-      throw new HttpError(400, 'Subscriber selection is invalid. Refresh and try again.');
-    }
-
-    const collector = await models.Subscriber.findOne({
-      _id: collectorId,
-      role: 'collector',
-      active: true
-    }).select('_id').lean();
-    if (!collector) throw new HttpError(404, 'Active collector was not found.');
-
-    const subscribers = await models.Subscriber.find({
-      _id: { $in: ids },
-      role: 'subscriber',
-      active: true
-    }).select('_id collectorId').lean();
-    if (subscribers.length !== ids.length) {
-      throw new HttpError(400, 'One or more selected subscribers are inactive or unavailable.');
-    }
-
-    const toAssign = subscribers
-      .filter((subscriber) => String(subscriber.collectorId || '') !== collectorId)
-      .map((subscriber) => subscriber._id);
-    if (toAssign.length) {
-      const result = await models.Subscriber.updateMany(
-        { _id: { $in: toAssign }, role: 'subscriber', active: true },
-        { $set: { collectorId: collector._id } }
-      );
-      if (result.matchedCount !== toAssign.length) {
-        throw new HttpError(409, 'Some accounts changed during assignment. Refresh and review the collector list.');
-      }
-    }
-
-    response.json({
-      ok: true,
-      assignedCount: toAssign.length,
-      alreadyAssignedCount: ids.length - toAssign.length
-    });
   }));
 
   app.patch('/api/admin/accounts/:id', requireAuth, requireAgent, asyncRoute(async (request, response) => {
@@ -1003,17 +934,6 @@ function createApp(options = {}) {
       }
       account.investmentType = investmentType;
     }
-    if (body.collectorId !== undefined) {
-      const collectorId = String(body.collectorId || '');
-      if (account.role !== 'subscriber' && collectorId) {
-        throw new HttpError(400, 'Only subscribers can be assigned to a collector.');
-      }
-      if (collectorId && (!mongoose.isValidObjectId(collectorId) ||
-          !await models.Subscriber.exists({ _id: collectorId, role: 'collector', active: true }))) {
-        throw new HttpError(400, 'Choose an active collector or clear the assignment.');
-      }
-      account.collectorId = collectorId || null;
-    }
     if (body.pin !== undefined && String(body.pin || '')) {
       const pin = String(body.pin);
       if (!/^\d{6,12}$/.test(pin)) throw new HttpError(400, 'PIN must contain 6-12 digits.');
@@ -1029,12 +949,6 @@ function createApp(options = {}) {
     await account.save();
     if (!account.active) {
       await models.Session.deleteMany({ subscriberId: account._id });
-      if (account.role === 'collector') {
-        await models.Subscriber.updateMany(
-          { role: 'subscriber', collectorId: account._id },
-          { $set: { collectorId: null } }
-        );
-      }
     }
     response.json({ account: safeAccount(account) });
   }));
@@ -1044,28 +958,20 @@ function createApp(options = {}) {
     const account = await models.Subscriber.findById(request.params.id);
     if (!account) throw new HttpError(404, 'Account was not found.');
     const role = String((request.body || {}).role || '');
-    if (!ACCOUNT_ROLES.has(role)) throw new HttpError(400, 'Choose subscriber or collector as the role.');
+    if (!ACCOUNT_ROLES.has(role)) throw new HttpError(400, 'Choose customer or collector as the role.');
     if (role === account.role) return response.json({ account: safeAccount(account) });
 
-    const previousRole = account.role;
     if (role === 'subscriber') {
       const investmentType = String((request.body || {}).investmentType || account.investmentType || '').trim();
       if (!investmentType || investmentType.length > 80) {
-        throw new HttpError(400, 'Set an investment type before changing this account to subscriber.');
+        throw new HttpError(400, 'Set an investment type before changing this account to customer.');
       }
       account.investmentType = investmentType;
     } else {
       account.investmentType = '';
     }
     account.role = role;
-    account.collectorId = null;
     await account.save();
-    if (previousRole === 'collector') {
-      await models.Subscriber.updateMany(
-        { role: 'subscriber', collectorId: account._id },
-        { $set: { collectorId: null } }
-      );
-    }
     await models.Session.deleteMany({ subscriberId: account._id });
     response.json({ account: safeAccount(account) });
   }));
@@ -1074,17 +980,11 @@ function createApp(options = {}) {
     if (!mongoose.isValidObjectId(request.params.id)) throw new HttpError(404, 'Account was not found.');
     const account = await models.Subscriber.findByIdAndUpdate(
       request.params.id,
-      { $set: { active: false, collectorId: null } },
+      { $set: { active: false } },
       { returnDocument: 'after' }
     );
     if (!account) throw new HttpError(404, 'Account was not found.');
     await models.Session.deleteMany({ subscriberId: account._id });
-    if (account.role === 'collector') {
-      await models.Subscriber.updateMany(
-        { role: 'subscriber', collectorId: account._id },
-        { $set: { collectorId: null } }
-      );
-    }
     response.json({ ok: true, account: safeAccount(account) });
   }));
 
@@ -1104,7 +1004,7 @@ function createApp(options = {}) {
     }
     if (!mongoose.isValidObjectId(subscriberId) ||
         !await models.Subscriber.exists({ _id: subscriberId, role: 'subscriber', active: true })) {
-      throw new HttpError(400, 'Choose an active subscriber.');
+      throw new HttpError(400, 'Choose an active customer.');
     }
 
     const existing = await models.LedgerEntry.findOne({ requestId }).select('_id').lean();
@@ -1145,7 +1045,7 @@ function createApp(options = {}) {
       const subscriberId = String(body.subscriberId || '');
       if (!mongoose.isValidObjectId(subscriberId) ||
           !await models.Subscriber.exists({ _id: subscriberId, role: 'subscriber', active: true })) {
-        throw new HttpError(400, 'Choose an active subscriber.');
+        throw new HttpError(400, 'Choose an active customer.');
       }
       set.subscriberId = subscriberId;
     }
@@ -1176,7 +1076,7 @@ function createApp(options = {}) {
         deletedAt: null
       }).select('_id').lean();
       if (conflictingCollection) {
-        throw new HttpError(409, 'A collection is already recorded for this subscriber on this date.');
+        throw new HttpError(409, 'A collection is already recorded for this customer on this date.');
       }
       set.collectionKey = `${subscriberId}:${entryDate}`;
     }
@@ -1197,7 +1097,7 @@ function createApp(options = {}) {
       );
     } catch (error) {
       if (error.code === 11000 && set.collectionKey) {
-        throw new HttpError(409, 'A collection is already recorded for this subscriber on this date.');
+        throw new HttpError(409, 'A collection is already recorded for this customer on this date.');
       }
       throw error;
     }
@@ -1276,7 +1176,7 @@ if (require.main === module) {
       await normalizeLegacyAccounts(app.locals.models.Subscriber);
       const port = Number(process.env.PORT || 3000);
       app.listen(port, '0.0.0.0', () => {
-        console.log(`Khata Ledger is running on port ${port}`);
+        console.log(`PO-Agent collection app is running on port ${port}`);
       });
     })
     .catch((error) => {

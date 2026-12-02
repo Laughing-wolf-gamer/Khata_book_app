@@ -113,9 +113,15 @@ h2 { margin-bottom: 5px; font-size: 19px; line-height: 1.25; letter-spacing: -.4
 .history-count { margin: 0 0 10px; font-size: 12px; }
 .collector-day-list { display: grid; gap: 12px; }
 .collector-day-card { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.collector-ledger-entries { padding: 10px; }
 .collector-day-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); background: #f8faf8; }
 .collector-day-heading strong { display: block; font-size: 13px; }
 .collector-day-heading small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+summary.collector-day-heading { cursor: pointer; list-style: none; }
+summary.collector-day-heading::-webkit-details-marker { display: none; }
+summary.collector-day-heading > span:last-child { display: flex; align-items: center; }
+summary.collector-day-heading > span:last-child::after { content: '▾'; margin-inline-start: 8px; }
+details[open] > summary.collector-day-heading > span:last-child::after { content: '▴'; }
 .collector-day-subscribers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 10px; }
 .collector-day-subscriber { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; border: 1px solid #e9eee9; border-radius: 9px; }
 .collector-day-subscriber > span:first-child { min-width: 0; }
@@ -146,19 +152,7 @@ h2 { margin-bottom: 5px; font-size: 19px; line-height: 1.25; letter-spacing: -.4
 .account-tabs .role-tab { display: flex; align-items: center; justify-content: center; gap: 7px; }
 .tab-count { display: inline-grid; min-width: 20px; height: 20px; place-items: center; padding: 0 5px; border-radius: 99px; background: #e5ebe6; color: var(--muted); font-size: 10px; }
 .role-tab.selected .tab-count { background: var(--green-soft); color: var(--green); }
-.bulk-assignment-panel { margin-bottom: 17px; padding: 14px; border: 1px solid #e3ebe5; border-radius: 12px; background: #f8faf8; }
-.bulk-assignment-panel h3, .account-list-title { margin: 0 0 5px; font-size: 15px; letter-spacing: -.2px; }
-.bulk-assignment-panel > p { margin-bottom: 12px; line-height: 1.5; }
-.bulk-assignment-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.bulk-assignment-toolbar > div { display: flex; flex-wrap: wrap; }
-.bulk-assignment-toolbar .button { min-height: 32px; padding: 5px 8px; font-size: 11px; }
-.bulk-assignment-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; max-height: 260px; overflow-y: auto; overscroll-behavior: contain; padding: 1px; }
-.bulk-assignment-option { display: flex; min-width: 0; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid #e5ebe6; border-radius: 8px; background: white; cursor: pointer; }
-.bulk-assignment-option input { flex: 0 0 auto; margin: 3px 0 0; accent-color: var(--green); }
-.bulk-assignment-option > span { display: block; min-width: 0; }
-.bulk-assignment-option strong, .bulk-assignment-option small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bulk-assignment-option strong { font-size: 11px; }
-.bulk-assignment-option small { margin-top: 2px; color: var(--muted); font-size: 10px; }
+.account-list-title { margin: 0 0 5px; font-size: 15px; letter-spacing: -.2px; }
 .account-list-title { margin: 14px 0 8px; }
 .subscriber-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .account-card { min-width: 0; overflow: hidden; border: 1px solid #e9eee9; border-radius: 10px; background: white; }
@@ -249,8 +243,6 @@ h2 { margin-bottom: 5px; font-size: 19px; line-height: 1.25; letter-spacing: -.4
   .page-heading h1 { font-size: 30px; }
   .page-heading .button { min-height: 36px; padding: 6px 9px; font-size: 12px; }
   .subscriber-list { grid-template-columns: 1fr; }
-  .bulk-assignment-list { grid-template-columns: 1fr; max-height: 220px; }
-  .bulk-assignment-toolbar { align-items: flex-start; flex-direction: column; }
   .collector-subscriber-list { grid-template-columns: 1fr; gap: 6px; max-height: 62vh; }
   .collector-entry-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .collector-entry-fields .field:last-child { grid-column: 1 / -1; }

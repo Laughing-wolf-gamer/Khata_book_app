@@ -1,12 +1,12 @@
-# Khata Ledger
+# PO-Agent collection app
 
-A mobile-friendly Android ledger app with an Express API and MongoDB. It has three private roles: agent, collector, and subscriber. Subscribers can see only their own ledger; collectors can record collections only for subscribers assigned to them; the agent manages accounts and records.
+A mobile-friendly Android ledger app with an Express API and MongoDB. Customers see their own ledger, collectors record customer payments, and agents manage accounts and records.
 
 ## Run locally
 
 1. Install Node.js 20 or newer.
 2. If you do not already have a `.env`, copy `.env.example` to `.env` (PowerShell: `Copy-Item .env.example .env`). If `.env` already exists, preserve its settings and add only missing variables.
-3. Configure `MONGODB_URI` with a MongoDB connection string and set `ADMIN_PASSWORD` to a unique password of at least 12 characters. For a cloud database, use MongoDB Atlas and keep the URI private.
+3. Configure `MONGODB_URI` with a MongoDB Atlas or replica set connection string. Daily posting uses MongoDB transactions. Set `ADMIN_PASSWORD` to a unique password of at least 12 characters and keep the connection string private.
 4. Install dependencies and start the backend:
 
    ```powershell
@@ -68,17 +68,17 @@ Free-service availability and limits can change. Render free services may spin d
 
 ## Roles and ledger rules
 
-- **Agent:** signs in with server-configured credentials; creates and manages subscriber and collector accounts (including their optional phone numbers), assigns multiple existing subscribers to a collector in one action, records contributions, and edits statuses or other entry details. The Agent History tab filters by period or custom dates and supports subscriber name/code and minimum/maximum amount searches; archived entries remain visible there for audit. The Collector lists tab filters by payment date and list status: **Active** means every currently assigned active subscriber has a non-archived collector entry for that date, while **Inactive** means at least one subscriber is still pending. Bulk assignment can reassign subscribers from another collector. Deactivation hides an account from active use but preserves its ledger history. Only one collector can be assigned to a subscriber at a time.
-- **Collector:** signs in with the code and PIN created by the agent. The collection list contains only active subscribers assigned to that collector who do not yet have a collection recorded for the selected date. After a successful collection, that subscriber is removed from that day's list and reappears on later days. The server prevents a second collection for the same subscriber and date. Saved records are read-only to collectors and can be corrected only by the agent. The collector-only History tab shows that collector's records with period and custom date filters.
-- **Subscriber:** signs in with the code and PIN created by the agent. They can view, filter, and sort only their own lifetime ledger. They cannot change or remove records.
-- Only **Submitted** entries count toward the subscriber's submitted balance. **Collected** entries are awaiting submission; **Payment reported** entries await agent verification; **Voided** entries do not count.
-- UPI uses one shared agent QR. A subscriber must report the amount, date, and transaction reference after paying. This creates a pending report; a static QR does not confirm bank transfers. The agent must verify the payment and mark it Submitted.
+- **Agent:** manages customer and collector accounts, records contributions, and corrects ledger entries. **Collector history** shows each collector’s posted total and individual customer payments for the selected collection day. Older collector records appear under their payment date. **History** can filter ledger entries by date, customer, and amount, including archived entries.
+- **Collector:** sees all active customers. Select a collection day and add each payment with its own payment date and amount. Drafts can be edited or cleared before posting. **Post daily collection** sends the list to the agent and locks it for the collector. The ledger allows one collector payment per customer per payment date. The collector’s **History** tab shows their posted ledger entries.
+- **Customer:** signs in with the code and PIN created by the agent. They can view, filter, and sort their own lifetime ledger.
+- Only **Submitted** entries count toward the customer's submitted balance. **Collected** entries await submission and **Payment reported** entries await agent verification.
+- UPI uses one shared agent QR. Customers report the amount, date, and transaction reference after paying. The agent verifies the payment and marks it Submitted.
 
-This is an agent-maintained record, not an official Post Office statement or a banking/payment verification service. Subscribers should check receipts or passbooks for official confirmation.
+This is an agent-maintained record, not an official Post Office statement or a banking/payment verification service. Customers should check receipts or passbooks for official confirmation.
 
 ## Access and data protection
 
-- Subscriber and collector APIs require sign-in and enforce role-based access on the server. Do not expose account PINs or agent credentials.
-- Account phone numbers are only returned to the agent dashboard; subscriber and collector responses do not include them.
+- Customer and collector APIs require sign-in and enforce role-based access on the server. Do not expose account PINs or agent credentials.
+- Account phone numbers are only returned to the agent dashboard.
 - Use HTTPS, restrict database access, keep the MongoDB URI private, and configure backups appropriate to your Atlas plan.
-- Review local privacy, recordkeeping, and financial-service requirements before using this app with real subscribers.
+- Review local privacy, recordkeeping, and financial-service requirements before using this app with real customers.

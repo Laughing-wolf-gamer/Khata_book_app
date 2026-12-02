@@ -4,18 +4,18 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#f5f7f3">
-    <meta name="description" content="Private subscriber ledger and agent collection app">
+    <meta name="description" content="Private customer ledger and agent collection app">
     <meta name="khata-server-url" content="">
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/styles.css">
-    <title>Khata Ledger</title>
+    <title>PO-Agent collection app</title>
   </head>
   <body>
     <header class="topbar wrap">
-      <a class="brand" href="/" aria-label="Khata Ledger home">
-        <span class="brand-mark" aria-hidden="true">K</span>
-        <span>Khata <small>Private ledger</small></span>
+      <a class="brand" href="/" aria-label="PO-Agent collection app home">
+        <span class="brand-mark" aria-hidden="true">PO</span>
+        <span>PO-Agent collection app</span>
       </a>
       <div id="account-actions" class="account-actions" hidden>
         <span id="account-label" class="account-label"></span>
@@ -29,7 +29,7 @@
         <section class="panel login-panel" aria-labelledby="server-setup-title">
           <p class="eyebrow">One-time setup</p>
           <h1 id="server-setup-title" class="setup-title">Connect to the shared ledger</h1>
-          <p class="subtle setup-copy">Enter your hosted backend address. This APK stores the app on your phone; the server keeps records shared between agent and subscriber accounts.</p>
+          <p class="subtle setup-copy">Enter your hosted backend address. This APK stores the app on your phone; the server keeps records shared between agent and customer accounts.</p>
           <form id="server-setup-form" class="form">
             <label class="field"><span>Secure server address</span><input id="server-address" type="url" inputmode="url" autocomplete="url" placeholder="https://your-ledger.example.com" required></label>
             <button class="button button-primary full" type="submit">Connect this app</button>
@@ -42,7 +42,7 @@
         <div class="login-copy">
           <p class="eyebrow">Private ledger</p>
           <h1>One ledger for three roles.</h1>
-          <p class="lead">Agents manage accounts and records, collectors record only assigned collections, and subscribers see only their own history.</p>
+          <p class="lead">Agents manage accounts and records, collectors record customer payments, and customers see only their own history.</p>
           <div class="privacy-note"><span class="lock-icon" aria-hidden="true">●</span><span>Sign in with the account type assigned to you.</span></div>
         </div>
         <section class="panel login-panel" aria-labelledby="login-title">
@@ -51,7 +51,7 @@
           <div class="role-switch" role="tablist" aria-label="Account type">
             <button id="agent-tab" class="role-tab selected" type="button" role="tab" aria-selected="true">Agent</button>
             <button id="collector-tab" class="role-tab" type="button" role="tab" aria-selected="false">Collector</button>
-            <button id="subscriber-tab" class="role-tab" type="button" role="tab" aria-selected="false">Subscriber</button>
+            <button id="subscriber-tab" class="role-tab" type="button" role="tab" aria-selected="false">Customer</button>
           </div>
           <form id="agent-login-form" class="form">
             <label class="field"><span>Agent username</span><input id="login-username" name="username" autocomplete="username" value="agent" required></label>
@@ -64,7 +64,7 @@
             <button class="button button-primary full" type="submit">Open collection list <span aria-hidden="true">→</span></button>
           </form>
           <form id="subscriber-login-form" class="form" hidden>
-            <label class="field"><span>Subscriber code</span><input id="subscriber-login-code" autocomplete="username" maxlength="24" placeholder="Your subscriber code" required></label>
+            <label class="field"><span>Customer code</span><input id="subscriber-login-code" autocomplete="username" maxlength="24" placeholder="Your customer code" required></label>
             <label class="field"><span>PIN</span><input id="subscriber-login-pin" type="password" inputmode="numeric" autocomplete="current-password" minlength="6" maxlength="12" placeholder="6-12 digits" required></label>
             <button class="button button-primary full" type="submit">View my ledger <span aria-hidden="true">→</span></button>
           </form>
@@ -77,7 +77,7 @@
           <div>
             <p class="eyebrow">Agent workspace</p>
             <h1>Today's ledger</h1>
-            <p class="subtle">Manage accounts, assignments, collections, and payment verification.</p>
+            <p class="subtle">Manage accounts, collections, and payment verification.</p>
           </div>
           <button id="refresh-agent" class="button button-outline" type="button"><span aria-hidden="true">↻</span> Refresh</button>
         </div>
@@ -85,20 +85,20 @@
         <div class="workspace-tabs workspace-tabs-agent" role="tablist" aria-label="Agent workspace">
           <button id="agent-workspace-tab" class="role-tab selected" type="button" role="tab" aria-selected="true" aria-controls="agent-workspace-panel">Workspace</button>
           <button id="agent-history-tab" class="role-tab" type="button" role="tab" aria-selected="false" aria-controls="agent-history-panel">History</button>
-          <button id="agent-lists-tab" class="role-tab" type="button" role="tab" aria-selected="false" aria-controls="agent-collector-lists-panel">Collector lists</button>
+          <button id="agent-lists-tab" class="role-tab" type="button" role="tab" aria-selected="false" aria-controls="agent-collector-lists-panel">Collector history</button>
         </div>
         <div id="agent-workspace-panel" role="tabpanel" aria-labelledby="agent-workspace-tab">
         <div class="summary-grid">
-          <article class="summary-card"><span class="summary-icon green" aria-hidden="true">↗</span><div><span class="summary-label">Active subscribers</span><strong id="summary-subscribers">0</strong></div></article>
+          <article class="summary-card"><span class="summary-icon green" aria-hidden="true">↗</span><div><span class="summary-label">Active customers</span><strong id="summary-subscribers">0</strong></div></article>
           <article class="summary-card"><span class="summary-icon blue" aria-hidden="true">✓</span><div><span class="summary-label">Marked submitted</span><strong id="summary-submitted">0.00</strong></div></article>
           <article class="summary-card"><span class="summary-icon amber" aria-hidden="true">◷</span><div><span class="summary-label">Collected, pending</span><strong id="summary-pending">0.00</strong></div></article>
           <article class="summary-card"><span class="summary-icon amber" aria-hidden="true">₹</span><div><span class="summary-label">UPI reports to verify</span><strong id="summary-payment-reports">0.00</strong></div></article>
         </div>
 
         <div class="agent-actions" aria-label="Agent actions">
-          <button id="open-subscriber-dialog" class="agent-action-button" type="button"><strong>Add a subscriber</strong><small>Create and optionally assign a subscriber account</small></button>
+          <button id="open-subscriber-dialog" class="agent-action-button" type="button"><strong>Add a customer</strong><small>Create a customer account</small></button>
           <button id="open-collector-dialog" class="agent-action-button" type="button"><strong>Create a collector</strong><small>Add a collector account for field collection</small></button>
-          <button id="open-entry-dialog" class="agent-action-button" type="button"><strong>Record contribution</strong><small>Add a ledger entry for a subscriber</small></button>
+          <button id="open-entry-dialog" class="agent-action-button" type="button"><strong>Record contribution</strong><small>Add a ledger entry for a customer</small></button>
         </div>
         <div id="agent-action-message" class="message" role="status" hidden></div>
 
@@ -108,45 +108,29 @@
         </section>
 
         <section class="panel section-panel">
-          <div class="section-heading"><span class="section-number">05</span><div><h2>Manage accounts</h2><p>Assign collectors, edit account details, change roles, or deactivate accounts.</p></div></div>
+          <div class="section-heading"><span class="section-number">05</span><div><h2>Manage accounts</h2><p>Edit account details, change roles, or deactivate accounts.</p></div></div>
           <div class="account-tabs" role="tablist" aria-label="Account management">
-            <button id="agent-subscribers-tab" class="role-tab selected" type="button" role="tab" aria-selected="true" aria-controls="agent-subscribers-panel">Subscribers <span id="subscriber-tab-count" class="tab-count">0</span></button>
+            <button id="agent-subscribers-tab" class="role-tab selected" type="button" role="tab" aria-selected="true" aria-controls="agent-subscribers-panel">Customers <span id="subscriber-tab-count" class="tab-count">0</span></button>
             <button id="agent-collectors-tab" class="role-tab" type="button" role="tab" aria-selected="false" aria-controls="agent-collectors-panel">Collectors <span id="collector-tab-count" class="tab-count">0</span></button>
           </div>
           <div id="agent-subscribers-panel" role="tabpanel" aria-labelledby="agent-subscribers-tab">
             <div id="subscriber-list" class="subscriber-list"></div>
           </div>
           <div id="agent-collectors-panel" role="tabpanel" aria-labelledby="agent-collectors-tab" hidden>
-            <section id="bulk-assignment-panel" class="bulk-assignment-panel" hidden>
-              <h3>Assign subscribers in bulk</h3>
-              <p class="subtle">Select up to 200 existing subscribers and assign them to one collector. This replaces any previous collector assignment for those accounts.</p>
-              <form id="bulk-assignment-form" class="form">
-                <label class="field"><span>Collector</span><select id="bulk-assignment-collector" required></select></label>
-                <label class="field"><span>Find subscribers</span><input id="bulk-assignment-search" type="search" placeholder="Search by name or account code"></label>
-                <div class="bulk-assignment-toolbar">
-                  <span id="bulk-assignment-count" class="subtle">0 selected</span>
-                  <div><button id="bulk-select-visible" class="button button-quiet" type="button">Select visible</button><button id="bulk-clear-selection" class="button button-quiet" type="button">Clear</button></div>
-                </div>
-                <div id="bulk-assignment-subscriber-list" class="bulk-assignment-list"></div>
-                <button class="button button-primary full" type="submit">Assign selected subscribers</button>
-                <div id="bulk-assignment-message" class="message" role="status" hidden></div>
-              </form>
-            </section>
-            <h3 class="account-list-title">Collector accounts</h3>
             <div id="collector-list" class="subscriber-list"></div>
           </div>
         </section>
         </div>
         <section id="agent-history-panel" class="panel section-panel history-panel" role="tabpanel" aria-labelledby="agent-history-tab" hidden>
-          <div class="section-heading"><span class="section-number">✦</span><div><h2>Collection history</h2><p>Review agent, collector, and reported payment entries for the selected period.</p></div></div>
+          <div class="section-heading"><span class="section-number">✦</span><div><h2>Collection history</h2><p>Open a customer card to see their installments.</p></div></div>
           <form id="agent-history-filter" class="history-filter agent-history-filter">
             <label class="field"><span>Period</span><select id="agent-history-period">
               <option value="7d">Last 7 days</option><option value="30d">Last 30 days</option>
               <option value="3m">Last 3 months</option><option value="6m">Last 6 months</option>
-              <option value="12m">Last 12 months</option><option value="all">All time</option>
+              <option value="12m">Last 12 months</option><option value="all" selected>All time</option>
               <option value="custom">Custom date range</option>
             </select></label>
-            <label class="field"><span>Subscriber</span><input id="agent-history-search" type="search" maxlength="100" placeholder="Search name or account code"></label>
+            <label class="field"><span>Customer</span><input id="agent-history-search" type="search" maxlength="100" placeholder="Search name or account code"></label>
             <div class="history-amount-range">
               <label class="field"><span>Amount from</span><input id="agent-history-amount-min" type="number" min="0" max="9999999999.99" step="0.01" inputmode="decimal" placeholder="Any"></label>
               <label class="field"><span>Amount to</span><input id="agent-history-amount-max" type="number" min="0" max="9999999999.99" step="0.01" inputmode="decimal" placeholder="Any"></label>
@@ -162,23 +146,23 @@
           <div id="agent-history-error" class="message error" role="alert" hidden></div>
         </section>
         <section id="agent-collector-lists-panel" class="panel section-panel history-panel" role="tabpanel" aria-labelledby="agent-lists-tab" hidden>
-          <div class="section-heading"><span class="section-number">☷</span><div><h2>Collector lists</h2><p>Review collection progress for a payment date. Active means all assigned subscribers have paid; inactive means at least one is still pending.</p></div></div>
+          <div class="section-heading"><span class="section-number">☷</span><div><h2>Collector history</h2><p>Review each collector's posted total and individual payments for the selected collection day.</p></div></div>
           <form id="agent-collector-list-filter" class="history-filter collector-list-filter">
-            <label class="field"><span>Payment date</span><input id="agent-collector-list-date" type="date" required></label>
-            <label class="field"><span>List status</span><select id="agent-collector-list-status"><option value="">All lists</option><option value="active">Active — all collected</option><option value="inactive">Inactive — pending collections</option></select></label>
+            <label class="field"><span>Collection date</span><input id="agent-collector-list-date" type="date" required></label>
+            <label class="field"><span>Collector</span><input id="agent-collector-list-search" type="search" placeholder="Name, code, or ID"></label>
             <button class="button button-outline" type="submit">Apply filters</button>
           </form>
           <p id="agent-collector-lists-note" class="history-count subtle"></p>
           <div id="agent-collector-lists" class="collector-day-list"></div>
           <div id="agent-collector-lists-error" class="message error" role="alert" hidden></div>
         </section>
-        <p class="disclaimer">Subscriber information is private to that subscriber, assigned collector, and agent. “Submitted” is an agent-verified record, not a Post Office statement.</p>
+        <p class="disclaimer">Customers can view their own ledger. Collectors can view the customer list. “Submitted” is an agent-verified record, not a Post Office statement.</p>
         <div id="agent-error" class="message" role="alert" hidden></div>
       </section>
 
       <section id="collector-view" hidden>
         <div class="page-heading">
-          <div><p class="eyebrow">Collector workspace</p><h1 id="collector-greeting">Your collection list</h1><p class="subtle">Record each assigned collection once. Only the agent can change a saved record.</p></div>
+          <div><p class="eyebrow">Collector workspace</p><h1 id="collector-greeting">Your collection list</h1><p class="subtle">Add payments to the daily draft, then post the completed list to the agent.</p></div>
           <button id="refresh-collector" class="button button-outline" type="button">Refresh</button>
         </div>
         <div class="workspace-tabs" role="tablist" aria-label="Collector workspace">
@@ -187,12 +171,14 @@
         </div>
         <div id="collector-workspace-panel" role="tabpanel" aria-labelledby="collector-workspace-tab">
         <section class="panel section-panel">
-          <div class="section-heading"><span class="section-number">01</span><div><h2>Assigned subscribers</h2><p>Only subscribers assigned by the agent appear here.</p></div></div>
+          <div class="section-heading"><span class="section-number">01</span><div><h2>Customers</h2><p>Add each payment with its own payment date and amount.</p></div></div>
+          <label class="field"><span>Collection day</span><input id="collector-day-date" type="date" required></label>
           <div id="collector-subscribers" class="collector-subscriber-list"></div>
         </section>
         <section class="panel section-panel">
-          <div class="section-heading"><span class="section-number">02</span><div><h2>Your recorded collections</h2><p>Saved collections are read-only for collectors.</p></div></div>
+          <div class="section-heading"><span class="section-number">02</span><div><h2>Daily collection</h2><p id="collector-day-summary" aria-live="polite"></p></div></div>
           <div id="collector-entries" class="entry-list"></div>
+          <button id="collector-post-day" class="button button-primary" type="button" hidden>Post daily collection</button>
         </section>
         </div>
         <section id="collector-history-panel" class="panel section-panel history-panel" role="tabpanel" aria-labelledby="collector-history-tab" hidden>
@@ -220,7 +206,7 @@
 
       <section id="subscriber-view" hidden>
         <div class="page-heading">
-          <div><p class="eyebrow">Subscriber account</p><h1 id="subscriber-greeting">Your ledger</h1><p class="subtle">Only your own entries are shown. Data refreshes automatically every 30 seconds.</p></div>
+          <div><p class="eyebrow">Customer account</p><h1 id="subscriber-greeting">Your ledger</h1><p class="subtle">Only your own entries are shown. Data refreshes automatically every 30 seconds.</p></div>
           <button id="refresh-subscriber" class="button button-outline" type="button">Refresh</button>
         </div>
         <section class="balance-card">
@@ -264,21 +250,20 @@
 
       <dialog id="subscriber-dialog" class="edit-dialog agent-form-dialog">
         <form id="subscriber-form" class="form">
-          <div class="dialog-heading"><div><h2>Add a subscriber</h2><p class="subtle">Create a private login and optionally assign a collector.</p></div><button class="button button-quiet" data-close-dialog="subscriber-dialog" type="button" aria-label="Close">Close</button></div>
-          <label class="field"><span>Subscriber name</span><input id="new-name" maxlength="100" autocomplete="name" placeholder="Full name" required></label>
+          <div class="dialog-heading"><div><h2>Add a customer</h2><p class="subtle">Create a private login for a customer.</p></div><button class="button button-quiet" data-close-dialog="subscriber-dialog" type="button" aria-label="Close">Close</button></div>
+          <label class="field"><span>Customer name</span><input id="new-name" maxlength="100" autocomplete="name" placeholder="Full name" required></label>
           <label class="field"><span>Account code</span><input id="new-code" maxlength="24" placeholder="e.g. KH-1024" required><small>4-24 letters, numbers, or hyphens.</small></label>
           <label class="field"><span>Phone number <em>optional</em></span><input id="new-phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="+91 98765 43210"></label>
           <label class="field"><span>Investment type</span><input id="new-investment" maxlength="80" placeholder="e.g. Recurring deposit" required></label>
-          <label class="field"><span>Subscriber PIN</span><input id="new-pin" type="password" inputmode="numeric" minlength="6" maxlength="12" placeholder="6-12 digits" required></label>
-          <label class="field"><span>Assigned collector</span><select id="new-subscriber-collector"><option value="">Unassigned</option></select></label>
+          <label class="field"><span>Customer PIN</span><input id="new-pin" type="password" inputmode="numeric" minlength="6" maxlength="12" placeholder="6-12 digits" required></label>
           <div id="subscriber-message" class="message" role="status" hidden></div>
-          <div class="dialog-actions"><button class="button button-outline" data-close-dialog="subscriber-dialog" type="button">Cancel</button><button class="button button-primary" type="submit">Add subscriber</button></div>
+          <div class="dialog-actions"><button class="button button-outline" data-close-dialog="subscriber-dialog" type="button">Cancel</button><button class="button button-primary" type="submit">Add customer</button></div>
         </form>
       </dialog>
 
       <dialog id="collector-dialog" class="edit-dialog agent-form-dialog">
         <form id="collector-form" class="form">
-          <div class="dialog-heading"><div><h2>Create a collector</h2><p class="subtle">Only assigned subscribers appear in their collection list.</p></div><button class="button button-quiet" data-close-dialog="collector-dialog" type="button" aria-label="Close">Close</button></div>
+          <div class="dialog-heading"><div><h2>Create a collector</h2><p class="subtle">Collectors can view active customers and post daily collections.</p></div><button class="button button-quiet" data-close-dialog="collector-dialog" type="button" aria-label="Close">Close</button></div>
           <label class="field"><span>Collector name</span><input id="new-collector-name" maxlength="100" autocomplete="name" required></label>
           <label class="field"><span>Collector code</span><input id="new-collector-code" maxlength="24" placeholder="e.g. COL-1001" required></label>
           <label class="field"><span>Phone number <em>optional</em></span><input id="new-collector-phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="+91 98765 43210"></label>
@@ -291,7 +276,7 @@
       <dialog id="entry-dialog" class="edit-dialog agent-form-dialog">
         <form id="entry-form" class="form">
           <div class="dialog-heading"><div><h2>Record contribution</h2><p class="subtle">Agent-entered entries can be changed later.</p></div><button class="button button-quiet" data-close-dialog="entry-dialog" type="button" aria-label="Close">Close</button></div>
-          <label class="field"><span>Subscriber</span><select id="entry-subscriber" required><option value="">Choose account</option></select></label>
+          <label class="field"><span>Customer</span><select id="entry-subscriber" required><option value="">Choose account</option></select></label>
           <div class="form-row">
             <label class="field"><span>Amount</span><input id="entry-amount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" placeholder="0.00" required></label>
             <label class="field"><span>Date</span><input id="entry-date" type="date" required></label>
@@ -307,7 +292,7 @@
         <form id="edit-entry-form" class="form">
           <h2>Edit ledger entry</h2>
           <input id="edit-entry-id" type="hidden">
-          <label class="field"><span>Subscriber</span><select id="edit-entry-subscriber" required></select></label>
+          <label class="field"><span>Customer</span><select id="edit-entry-subscriber" required></select></label>
           <label class="field"><span>Amount</span><input id="edit-entry-amount" type="number" min="0.01" step="0.01" required></label>
           <label class="field"><span>Date</span><input id="edit-entry-date" type="date" required></label>
           <label class="field"><span>Status</span><select id="edit-entry-status"><option>Collected</option><option>Submitted</option><option>PaymentReported</option><option>Voided</option></select></label>

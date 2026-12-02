@@ -3,11 +3,11 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const test = require('node:test');
 const mongoose = require('mongoose');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
 const { createApp, normalizeLegacyAccounts } = require('../server');
 
 test('agent, collector, subscriber, and UPI-report permissions are isolated', async (t) => {
-  const mongo = await MongoMemoryServer.create();
+  const mongo = await MongoMemoryReplSet.create();
   const connection = await mongoose.createConnection(mongo.getUri()).asPromise();
   const app = createApp({
     connection,
@@ -77,7 +77,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   assert.equal(secondCollectorCreated.response.status, 201);
   const secondCollectorId = secondCollectorCreated.body.collector.id;
 
-  async function createSubscriber(name, code, pin, assignedCollectorId, phoneNumber = '') {
+  async function createSubscriber(name, code, pin, phoneNumber = '') {
     return request('/api/admin/subscribers', {
       method: 'POST',
       cookie: agentCookie,
@@ -86,29 +86,33 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
         code,
         pin,
         phoneNumber,
-        investmentType: 'Savings plan',
-        ...(assignedCollectorId ? { collectorId: assignedCollectorId } : {})
+        investmentType: 'Savings plan'
       }
     });
   }
 
-  const assignedSubscriber = await createSubscriber(
+  const firstSubscriber = await createSubscriber(
     'Asha Subscriber',
     'SUB-1001',
     '123456',
-    collectorId,
     '+91 98765 43210'
   );
-  const unassignedSubscriber = await createSubscriber('Ravi Subscriber', 'SUB-2002', '234567');
-  const secondUnassignedSubscriber = await createSubscriber('Mina Subscriber', 'SUB-3003', '345678');
-  assert.equal(assignedSubscriber.response.status, 201);
-  assert.equal(unassignedSubscriber.response.status, 201);
-  assert.equal(secondUnassignedSubscriber.response.status, 201);
-  const subscriberId = assignedSubscriber.body.subscriber.id;
-  const otherSubscriberId = unassignedSubscriber.body.subscriber.id;
-  const secondUnassignedSubscriberId = secondUnassignedSubscriber.body.subscriber.id;
+  const secondSubscriber = await createSubscriber('Ravi Subscriber', 'SUB-2002', '234567');
+  const thirdSubscriber = await createSubscriber('Mina Subscriber', 'SUB-3003', '345678');
+  assert.equal(firstSubscriber.response.status, 201);
+  assert.equal(secondSubscriber.response.status, 201);
+  assert.equal(thirdSubscriber.response.status, 201);
+  const subscriberId = firstSubscriber.body.subscriber.id;
+  const otherSubscriberId = secondSubscriber.body.subscriber.id;
+  const thirdSubscriberId = thirdSubscriber.body.subscriber.id;
 
-  const invalidPhone = await createSubscriber('Bad Phone', 'SUB-4004', '456789', '', '123');
+  // Legacy assignment data must not limit access or appear in account responses.
+  await app.locals.models.Subscriber.collection.updateOne(
+    { _id: new mongoose.Types.ObjectId(subscriberId) },
+    { $set: { collectorId: new mongoose.Types.ObjectId(secondCollectorId) } }
+  );
+
+  const invalidPhone = await createSubscriber('Bad Phone', 'SUB-4004', '456789', '123');
   assert.equal(invalidPhone.response.status, 400);
 
   const subscriberPhoneUpdate = await request(`/api/admin/accounts/${subscriberId}`, {
@@ -124,39 +128,6 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   });
   assert.equal(collectorPhoneUpdate.response.status, 200);
 
-  const bulkAssignment = await request(`/api/admin/collectors/${collectorId}/assignments`, {
-    method: 'POST',
-    cookie: agentCookie,
-    body: { subscriberIds: [otherSubscriberId] }
-  });
-  assert.equal(bulkAssignment.response.status, 200);
-  assert.equal(bulkAssignment.body.assignedCount, 1);
-  assert.equal(bulkAssignment.body.alreadyAssignedCount, 0);
-
-  const existingAssignments = await request(`/api/admin/collectors/${collectorId}/assignments`, {
-    method: 'POST',
-    cookie: agentCookie,
-    body: { subscriberIds: [subscriberId, otherSubscriberId] }
-  });
-  assert.equal(existingAssignments.response.status, 200);
-  assert.equal(existingAssignments.body.assignedCount, 0);
-  assert.equal(existingAssignments.body.alreadyAssignedCount, 2);
-
-  const reassignment = await request(`/api/admin/collectors/${secondCollectorId}/assignments`, {
-    method: 'POST',
-    cookie: agentCookie,
-    body: { subscriberIds: [otherSubscriberId] }
-  });
-  assert.equal(reassignment.response.status, 200);
-  assert.equal(reassignment.body.assignedCount, 1);
-
-  const invalidBulkAssignment = await request(`/api/admin/collectors/${collectorId}/assignments`, {
-    method: 'POST',
-    cookie: agentCookie,
-    body: { subscriberIds: [secondUnassignedSubscriberId, 'invalid-id'] }
-  });
-  assert.equal(invalidBulkAssignment.response.status, 400);
-
   const collectorLogin = await request('/api/login', {
     method: 'POST',
     origin: 'https://localhost',
@@ -166,18 +137,28 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   assert.equal(collectorLogin.response.headers.get('access-control-allow-origin'), 'https://localhost');
   const collectorAuth = `Bearer ${collectorLogin.body.sessionToken}`;
 
-  const collectorCannotBulkAssign = await request(`/api/admin/collectors/${collectorId}/assignments`, {
-    method: 'POST',
-    authorization: collectorAuth,
-    body: { subscriberIds: [secondUnassignedSubscriberId] }
-  });
-  assert.equal(collectorCannotBulkAssign.response.status, 403);
-
   const collectorDashboard = await request('/api/collector/dashboard?date=2026-12-01', {
     authorization: collectorAuth
   });
   assert.equal(collectorDashboard.response.status, 200);
-  assert.deepEqual(collectorDashboard.body.subscribers.map((item) => item.name), ['Asha Subscriber']);
+  assert.deepEqual(
+    collectorDashboard.body.subscribers.map((item) => item.id),
+    [subscriberId, thirdSubscriberId, otherSubscriberId]
+  );
+  const secondCollectorLogin = await request('/api/login', {
+    method: 'POST',
+    body: { role: 'collector', code: 'COL-2002', pin: '765432', client: 'android' }
+  });
+  assert.equal(secondCollectorLogin.response.status, 200);
+  const secondDashboard = await request('/api/collector/dashboard?date=2026-12-01', {
+    authorization: `Bearer ${secondCollectorLogin.body.sessionToken}`
+  });
+  assert.equal(secondDashboard.response.status, 200);
+  assert.deepEqual(secondDashboard.body.subscribers, collectorDashboard.body.subscribers);
+  const removedAssignment = await request(`/api/admin/collectors/${collectorId}/assignments`, {
+    method: 'POST', cookie: agentCookie, body: { subscriberIds: [subscriberId] }
+  });
+  assert.equal(removedAssignment.response.status, 404);
   assert.equal(Object.prototype.hasOwnProperty.call(collectorDashboard.body.collector, 'phoneNumber'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(
     collectorDashboard.body.subscribers[0],
@@ -188,84 +169,116 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   });
   assert.equal(collectorDashboardInvalidDate.response.status, 400);
 
-  const agentCollectorLists = await request('/api/admin/collector-lists', { cookie: agentCookie });
-  assert.equal(agentCollectorLists.response.status, 200);
-  assert.equal(agentCollectorLists.body.collectors.length, 2);
-  const kiranList = agentCollectorLists.body.collectors.find((item) => item.id === collectorId);
-  assert.equal(kiranList.subscribers.length, 1);
-  assert.equal(kiranList.subscribers[0].name, 'Asha Subscriber');
-  assert.equal(kiranList.subscribers[0].collection, null);
-
-  const collectionIdempotencyKey = crypto.randomUUID();
-  const collection = await request('/api/collector/entries', {
-    method: 'POST',
+  const collectionId = String(new mongoose.Types.ObjectId());
+  const secondId = String(new mongoose.Types.ObjectId());
+  const dayUrl = '/api/collector/days/2026-12-01';
+  const agentHistoryUrl = '/api/admin/posted-collections?date=2026-12-01';
+  const saveDraft = (id, body) => request(`${dayUrl}/entries/${id}`, {
+    method: 'PUT',
     authorization: collectorAuth,
-    body: {
-      subscriberId,
-      amount: '25.50',
-      date: '2026-12-01',
-      note: 'Cash collected',
-      status: 'Collected',
-      requestId: collectionIdempotencyKey
-    }
+    body
   });
-  assert.equal(collection.response.status, 201);
+  const collectionBody = { subscriberId, amount: '25.50', entryDate: '2026-12-01', note: 'Cash collected' };
+  assert.equal((await saveDraft(collectionId, collectionBody)).response.status, 200);
+  assert.equal((await saveDraft(collectionId, collectionBody)).response.status, 200);
+  assert.equal((await saveDraft(secondId, {
+    subscriberId, amount: '12.00', entryDate: '2026-11-29'
+  })).response.status, 200);
+  assert.equal((await saveDraft(secondId, {
+    subscriberId, amount: '15.00', entryDate: '2026-11-29', edit: true
+  })).response.status, 200);
+  const removableId = String(new mongoose.Types.ObjectId());
+  assert.equal((await saveDraft(removableId, {
+    subscriberId: thirdSubscriberId, amount: '3.00', entryDate: '2026-12-01'
+  })).response.status, 200);
+  assert.equal((await request(`${dayUrl}/entries/${removableId}`, {
+    method: 'DELETE', authorization: collectorAuth
+  })).response.status, 200);
+  assert.deepEqual((await request(agentHistoryUrl, { cookie: agentCookie })).body.collections, []);
+  assert.equal((await request(agentHistoryUrl, { authorization: collectorAuth })).response.status, 403);
+  const post = () => request(`${dayUrl}/post`, { method: 'POST', authorization: collectorAuth });
+  const [posted, retry] = await Promise.all([post(), post()]);
+  assert.equal(posted.response.status, 200);
+  assert.equal(retry.body.postedAt, posted.body.postedAt);
+  const [report] = (await request(agentHistoryUrl, { cookie: agentCookie })).body.collections;
+  assert.equal(report.name, 'Kiran Collector');
+  assert.equal(report.totalCents, 4050);
+  assert.deepEqual(report.entries.map((item) => [item.subscriberName, item.entryDate]), [
+    ['Asha Subscriber', '2026-12-01'], ['Asha Subscriber', '2026-11-29']
+  ]);
+  const secondCollectorAuth = `Bearer ${secondCollectorLogin.body.sessionToken}`;
+  const secondCollectorEntryId = String(new mongoose.Types.ObjectId());
+  assert.equal((await request(`${dayUrl}/entries/${secondCollectorEntryId}`, {
+    method: 'PUT', authorization: secondCollectorAuth,
+    body: { subscriberId: thirdSubscriberId, amount: '9.50', entryDate: '2026-11-01' }
+  })).response.status, 200);
+  assert.equal((await request(`${dayUrl}/post`, {
+    method: 'POST', authorization: secondCollectorAuth
+  })).response.status, 200);
 
-  const updatedAgentCollectorLists = await request('/api/admin/collector-lists', {
-    cookie: agentCookie
-  });
-  const updatedKiranList = updatedAgentCollectorLists.body.collectors.find(
-    (item) => item.id === collectorId
-  );
-  assert.deepEqual(updatedKiranList.subscribers[0].collection, {
-    amountCents: 2550,
-    status: 'Collected',
-    date: '2026-12-01',
-    collectorName: 'Kiran Collector'
-  });
-  const dateSpecificCollectorLists = await request(
-    '/api/admin/collector-lists?date=2026-12-02',
-    { cookie: agentCookie }
-  );
-  assert.equal(dateSpecificCollectorLists.response.status, 200);
-  const dateSpecificKiranList = dateSpecificCollectorLists.body.collectors.find(
-    (item) => item.id === collectorId
-  );
-  assert.equal(dateSpecificKiranList.subscribers[0].collection, null);
-  const invalidCollectorListDate = await request(
-    '/api/admin/collector-lists?date=not-a-date',
-    { cookie: agentCookie }
-  );
-  assert.equal(invalidCollectorListDate.response.status, 400);
-  const collectorCannotViewAgentLists = await request('/api/admin/collector-lists', {
-    authorization: collectorAuth
-  });
-  assert.equal(collectorCannotViewAgentLists.response.status, 403);
+  const allCollectors = await request(agentHistoryUrl, { cookie: agentCookie });
+  assert.equal(allCollectors.body.totalCents, 5000);
+  assert.equal(allCollectors.body.collections.length, 2);
+  const latestLedger = await request('/api/admin/dashboard', { cookie: agentCookie });
+  assert.deepEqual(latestLedger.body.postedCollections.map((card) => ({
+    name: card.collectorName, customers: card.customerCount, total: card.totalCents, entries: card.entryIds
+  })), [
+    { name: 'Meena Collector', customers: 1, total: 950, entries: [secondCollectorEntryId] },
+    { name: 'Kiran Collector', customers: 1, total: 4050, entries: [collectionId, secondId] }
+  ]);
+  for (const [search, expectedId] of [
+    [' kIrAn ', collectorId], ['col-2002', secondCollectorId], [secondCollectorId, secondCollectorId]
+  ]) {
+    const filtered = await request(`${agentHistoryUrl}&collector=${encodeURIComponent(search)}`, { cookie: agentCookie });
+    assert.equal(filtered.body.totalCents, 5000);
+    assert.deepEqual(filtered.body.collections.map((collection) => collection.collectorId), [expectedId]);
+  }
+  const noMatches = await request(`${agentHistoryUrl}&collector=unknown`, { cookie: agentCookie });
+  assert.deepEqual(noMatches.body, { totalCents: 5000, collections: [] });
+  const differentDay = await request('/api/admin/posted-collections?date=2026-12-02', { cookie: agentCookie });
+  assert.deepEqual(differentDay.body, { totalCents: 0, collections: [] });
 
   const sameDayDashboard = await request('/api/collector/dashboard?date=2026-12-01', {
     authorization: collectorAuth
   });
   assert.equal(sameDayDashboard.response.status, 200);
-  assert.equal(sameDayDashboard.body.assignedSubscriberCount, 1);
-  assert.equal(sameDayDashboard.body.subscribers.length, 0);
-  assert.equal(sameDayDashboard.body.transactions.length, 1);
+  assert.ok(sameDayDashboard.body.subscribers.some((item) => item.id === subscriberId));
+  assert.equal(sameDayDashboard.body.transactions.length, 2);
+  assert.equal(sameDayDashboard.body.postedAt, posted.body.postedAt);
 
   const nextDayDashboard = await request('/api/collector/dashboard?date=2026-12-02', {
     authorization: collectorAuth
   });
-  assert.equal(nextDayDashboard.body.subscribers.length, 1);
+  assert.equal(nextDayDashboard.body.subscribers.length, sameDayDashboard.body.subscribers.length);
+  assert.equal(nextDayDashboard.body.postedAt, null);
 
-  const duplicateCollection = await request('/api/collector/entries', {
-    method: 'POST',
-    authorization: collectorAuth,
-    body: {
-      subscriberId,
-      amount: '25.50',
-      date: '2026-12-01',
-      requestId: crypto.randomUUID()
-    }
+  assert.equal((await saveDraft(String(new mongoose.Types.ObjectId()), collectionBody)).response.status, 409);
+  assert.equal((await saveDraft(collectionId, { ...collectionBody, edit: true })).response.status, 409);
+  assert.equal((await request(`${dayUrl}/entries/${collectionId}`, {
+    method: 'DELETE', authorization: collectorAuth
+  })).response.status, 409);
+
+  const laterDay = '/api/collector/days/2026-12-02';
+  const conflictingRows = [
+    { ...collectionBody, entryDate: '2026-12-02' },
+    collectionBody
+  ];
+  for (const row of conflictingRows) {
+    const id = String(new mongoose.Types.ObjectId());
+    assert.equal((await request(`${laterDay}/entries/${id}`, {
+      method: 'PUT', authorization: collectorAuth, body: row
+    })).response.status, 200);
+  }
+  assert.equal((await request(`${laterDay}/post`, {
+    method: 'POST', authorization: collectorAuth
+  })).response.status, 409);
+  const failedDay = await request('/api/collector/dashboard?date=2026-12-02', { authorization: collectorAuth });
+  assert.equal(failedDay.body.postedAt, null);
+  assert.equal(failedDay.body.transactions.length, 2);
+  const failedLedgerHistory = await request('/api/collector/history?from=2026-12-02&to=2026-12-02', {
+    authorization: collectorAuth
   });
-  assert.equal(duplicateCollection.response.status, 409);
+  assert.deepEqual(failedLedgerHistory.body.entries, []);
 
   const collectorHistory = await request(
     '/api/collector/history?from=2026-12-01&to=2026-12-01',
@@ -273,7 +286,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   );
   assert.equal(collectorHistory.response.status, 200);
   assert.equal(collectorHistory.body.entries.length, 1);
-  assert.equal(collectorHistory.body.entries[0].id, collection.body.id);
+  assert.equal(collectorHistory.body.entries[0].id, collectionId);
   assert.equal(collectorHistory.body.entries[0].subscriberName, 'Asha Subscriber');
 
   const collectorHistoryInvalidRange = await request(
@@ -286,19 +299,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   });
   assert.equal(collectorCannotViewAgentHistory.response.status, 403);
 
-  const unassignedCollection = await request('/api/collector/entries', {
-    method: 'POST',
-    authorization: collectorAuth,
-    body: {
-      subscriberId: secondUnassignedSubscriberId,
-      amount: '25.50',
-      date: '2026-12-01',
-      requestId: crypto.randomUUID()
-    }
-  });
-  assert.equal(unassignedCollection.response.status, 403);
-
-  const collectorCannotEdit = await request(`/api/admin/entries/${collection.body.id}`, {
+  const collectorCannotEdit = await request(`/api/admin/entries/${collectionId}`, {
     method: 'PATCH',
     authorization: collectorAuth,
     body: { amount: '99.00' }
@@ -322,7 +323,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   assert.equal(subscriberLedger.response.status, 200);
   assert.equal(subscriberLedger.body.subscriber.name, 'Asha Subscriber');
   assert.equal(Object.prototype.hasOwnProperty.call(subscriberLedger.body.subscriber, 'phoneNumber'), false);
-  assert.equal(subscriberLedger.body.entries.length, 1);
+  assert.equal(subscriberLedger.body.entries.length, 2);
   assert.equal(subscriberLedger.body.entries[0].amountCents, 2550);
   assert.equal(subscriberLedger.body.balanceCents, 0);
 
@@ -367,6 +368,12 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   );
   assert.equal(agentHistory.response.status, 200);
   assert.equal(agentHistory.body.entries.length, 2);
+  assert.ok(agentHistory.body.entries.every((entry) => entry.subscriberId === subscriberId));
+  assert.equal(agentHistory.body.entries.find((entry) => entry.source === 'upi').collectionDay, null);
+  const installmentHistory = await request('/api/admin/history?from=2026-11-29&to=2026-11-29', { cookie: agentCookie });
+  assert.deepEqual(installmentHistory.body.entries.map(({ date, collectionDay }) => [date, collectionDay]), [
+    ['2026-11-29', '2026-12-01']
+  ]);
   assert.deepEqual(
     agentHistory.body.entries.map((entry) => entry.source).sort(),
     ['collector', 'upi']
@@ -386,7 +393,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   );
   assert.equal(agentHistoryInvalidDate.response.status, 400);
   const reportedLedger = await request('/api/me', { cookie: subscriberCookie });
-  assert.equal(reportedLedger.body.entries.length, 2);
+  assert.equal(reportedLedger.body.entries.length, 3);
   assert.equal(reportedLedger.body.balanceCents, 0);
   assert.equal(reportedLedger.body.entries[0].status, 'PaymentReported');
 
@@ -401,10 +408,9 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
     agentDashboard.body.collectors.find((item) => item.id === collectorId).phoneNumber,
     '+91 98765 43213'
   );
-  assert.equal(
-    agentDashboard.body.subscribers.find((item) => item.id === otherSubscriberId).collectorId,
-    secondCollectorId
-  );
+  assert.equal(Object.hasOwn(
+    agentDashboard.body.subscribers.find((item) => item.id === subscriberId), 'collectorId'
+  ), false);
   assert.equal(agentDashboard.body.paymentReportedCents, 4000);
   const agentCanVerify = await request(`/api/admin/entries/${paymentReport.body.id}/status`, {
     method: 'PATCH',
@@ -415,7 +421,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   const verifiedLedger = await request('/api/me', { cookie: subscriberCookie });
   assert.equal(verifiedLedger.body.balanceCents, 4000);
 
-  const agentCanCorrectCollectorEntry = await request(`/api/admin/entries/${collection.body.id}`, {
+  const agentCanCorrectCollectorEntry = await request(`/api/admin/entries/${collectionId}`, {
     method: 'PATCH',
     cookie: agentCookie,
     body: { amount: '30.00', date: '2026-11-30', note: 'Corrected by agent', status: 'Submitted' }
@@ -424,24 +430,12 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   const correctedLedger = await request('/api/me', { cookie: subscriberCookie });
   assert.equal(correctedLedger.body.balanceCents, 7000);
   assert.equal(correctedLedger.body.entries[1].note, 'Corrected by agent');
-  const latestAgentCollectorLists = await request('/api/admin/collector-lists', {
-    cookie: agentCookie
-  });
-  const latestKiranEntry = latestAgentCollectorLists.body.collectors
-    .find((item) => item.id === collectorId)
-    .subscribers[0].collection;
-  assert.deepEqual(latestKiranEntry, {
-    amountCents: 3000,
-    status: 'Submitted',
-    date: '2026-11-30',
-    collectorName: 'Kiran Collector'
-  });
   const collectionDateDashboard = await request('/api/collector/dashboard?date=2026-11-30', {
     authorization: collectorAuth
   });
-  assert.equal(collectionDateDashboard.body.subscribers.length, 0);
+  assert.ok(collectionDateDashboard.body.subscribers.some((item) => item.id === subscriberId));
 
-  const archivedCollection = await request(`/api/admin/entries/${collection.body.id}`, {
+  const archivedCollection = await request(`/api/admin/entries/${collectionId}`, {
     method: 'DELETE',
     cookie: agentCookie
   });
@@ -457,7 +451,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   const reopenedCollectionDashboard = await request('/api/collector/dashboard?date=2026-11-30', {
     authorization: collectorAuth
   });
-  assert.equal(reopenedCollectionDashboard.body.subscribers.length, 1);
+  assert.ok(reopenedCollectionDashboard.body.subscribers.some((item) => item.id === subscriberId));
 
   const roleChange = await request(`/api/admin/accounts/${collectorId}/role`, {
     method: 'PATCH',
