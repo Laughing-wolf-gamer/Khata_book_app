@@ -516,6 +516,7 @@
   }
 
   async function loadCollectorDashboard() {
+    $('collector-day-date').max = collectionToday();
     const date = $('collector-day-date').value;
     const version = ++collectorDashboardVersion;
     clearMessage('collector-error');
@@ -537,11 +538,15 @@
     }
   }
 
+  function collectionToday() {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  }
+
   function collectionFields(date, entry) {
     return `
       <div class="collector-entry-fields">
         <label class="field"><span>Amount collected</span><input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" value="${entry ? (entry.amountCents / 100).toFixed(2) : ''}" required></label>
-        <label class="field"><span>Payment date</span><input name="entryDate" type="date" value="${escapeHtml(entry?.entryDate || date)}" required></label>
+        <label class="field"><span>Payment date</span><input name="entryDate" type="date" value="${escapeHtml(entry?.entryDate || date)}" max="${collectionToday()}" required></label>
         <label class="field"><span>Payment mode</span><select name="paymentMode" required>
           <option value="">Choose payment mode</option>
           <option value="cash"${entry?.paymentMode === 'cash' ? ' selected' : ''}>Cash</option>
@@ -549,6 +554,7 @@
         </select></label>
         <label class="field"><span>Note <em>optional</em></span><input name="note" maxlength="200" value="${escapeHtml(entry?.note || '')}"></label>
       </div>
+      <p class="message error" data-collection-error role="alert" hidden></p>
     `;
   }
 
@@ -663,6 +669,8 @@
     savingCollection = true;
     button.disabled = true;
     clearMessage('collector-error');
+    const formError = button.closest('form')?.querySelector('[data-collection-error]');
+    if (formError) formError.hidden = true;
     try {
       await api(collectionDayUrl(date) + path, options);
       if ($('collector-day-date').value === date) await loadCollectorDashboard();
@@ -672,7 +680,12 @@
         if (form) form.closest('details').open = true;
       }
     } catch (error) {
-      handleLoadError(error, 'collector-error');
+      if (formError && !/sign in|session expired|inactive/i.test(error.message)) {
+        formError.textContent = error.message;
+        formError.hidden = false;
+      } else {
+        handleLoadError(error, 'collector-error');
+      }
     } finally {
       savingCollection = false;
       button.disabled = false;
@@ -1280,7 +1293,8 @@
   $('entry-date').value = localDateValue();
   $('payment-report-date').value = localDateValue();
   $('agent-collector-list-date').value = localDateValue();
-  $('collector-day-date').value = localDateValue();
+  $('collector-day-date').value = collectionToday();
+  $('collector-day-date').max = collectionToday();
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch((error) => {

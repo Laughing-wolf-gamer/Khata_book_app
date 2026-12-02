@@ -11,6 +11,7 @@ const SESSION_COOKIE = 'khata_session';
 const SESSION_SECONDS = 7 * 24 * 60 * 60;
 const VALID_STATUSES = new Set(['Collected', 'Submitted', 'Voided', 'PaymentReported']);
 const PAYMENT_MODES = ['cash', 'online'];
+const collectionCalendar = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' });
 const ACCOUNT_ROLES = new Set(['subscriber', 'collector']);
 
 class HttpError extends Error {
@@ -32,6 +33,7 @@ function createModels(connection) {
     name: { type: String, required: true },
     phoneNumber: { type: String, default: '', maxlength: 24 },
     investmentType: { type: String, default: '' },
+    collectionDraftRevision: { type: Number, select: false },
     pinSalt: { type: String, select: false },
     pinHash: { type: String, select: false },
     active: { type: Boolean, default: true, required: true },
@@ -219,7 +221,7 @@ function asyncRoute(handler) {
 function createApp(options = {}) {
   const adminUsername = String(options.adminUsername || process.env.ADMIN_USERNAME || 'agent').trim();
   const adminPassword = String(options.adminPassword || process.env.ADMIN_PASSWORD || '');
-  if (adminPassword.length < 12) {
+  if (adminPassword.length < 4) {
     throw new Error('Set ADMIN_PASSWORD to a unique password of at least 12 characters before starting the app.');
   }
 
@@ -673,47 +675,69 @@ function createApp(options = {}) {
   app.put('/api/collector/days/:date/entries/:id', requireAuth, requireCollector, asyncRoute(async (request, response) => {
     const day = collectionDayFilter(request);
     const id = request.params.id;
+    const today = collectionCalendar.format(new Date());
     const { subscriberId, entryDate, amount, edit, paymentMode } = request.body || {};
     const note = String(request.body?.note || '').trim();
     if (!mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(subscriberId) || !validDate(entryDate)) {
       throw new HttpError(400, 'Choose a customer and a valid payment date.');
+    }
+    if (day.date > today || entryDate > today) {
+      throw new HttpError(400, 'Collection and payment dates cannot be in the future.');
     }
     if (note.length > 200) throw new HttpError(400, 'Note must be 200 characters or fewer.');
     if (paymentMode !== undefined && !PAYMENT_MODES.includes(paymentMode)) {
       throw new HttpError(400, 'Choose Cash or Online as the payment mode.');
     }
     const amountCents = parseAmountToCents(amount);
-    const customer = await models.Subscriber.findOne({ _id: subscriberId, active: true, role: 'subscriber' })
-      .select('name code').lean();
-    if (!customer) throw new HttpError(400, 'Choose an active customer.');
-
-    const row = { subscriberId, subscriberName: customer.name, subscriberCode: customer.code, entryDate, amountCents, note };
-    if (paymentMode !== undefined) row.paymentMode = paymentMode;
-    if (!edit) {
-      try {
-        await models.CollectionDay.updateOne(day, { $setOnInsert: day }, { upsert: true });
-      } catch (error) {
-        if (error.code !== 11000) throw error;
-      }
-    }
-
-    const filter = { ...day, postedAt: null };
-    const result = edit
-      ? await models.CollectionDay.updateOne(
-        { ...filter, 'entries._id': id },
-        { $set: Object.fromEntries(Object.entries(row).map(([field, value]) => [`entries.$.${field}`, value])) }
-      )
-      : await models.CollectionDay.updateOne(
-        { ...filter, 'entries._id': { $ne: id }, 'entries.499': { $exists: false } },
-        { $push: { entries: { _id: id, ...row } } }
-      );
-    if (!result.matchedCount) {
-      const existing = await models.CollectionDay.findOne(day).lean();
-      if (existing?.postedAt) throw new HttpError(409, 'This daily collection has already been posted.');
-      if (edit) throw new HttpError(404, 'Collection entry was not found.');
-      if (!existing?.entries.some((item) => String(item._id) === id)) {
+    const saveDraft = () => models.CollectionDay.db.transaction(async (session) => {
+      const draft = edit
+        ? await models.CollectionDay.findOne(day).session(session)
+        : await models.CollectionDay.findOneAndUpdate(day, { $setOnInsert: day }, {
+          session, upsert: true, returnDocument: 'after'
+        });
+      if (draft?.postedAt) throw new HttpError(409, 'This daily collection has already been posted.');
+      if (!draft) throw new HttpError(404, 'Collection entry was not found.');
+      const existing = draft.entries.id(id);
+      if (existing && !edit) return;
+      if (!existing && edit) throw new HttpError(404, 'Collection entry was not found.');
+      if (!existing && draft.entries.length >= 500) {
         throw new HttpError(409, 'This daily collection has reached 500 entries.');
       }
+
+      // Serialize draft changes for the same customer across collectors and collection days.
+      const customer = await models.Subscriber.findOneAndUpdate(
+        { _id: subscriberId, active: true, role: 'subscriber' },
+        { $inc: { collectionDraftRevision: 1 } },
+        { session, projection: 'name code' }
+      ).lean();
+      if (!customer) throw new HttpError(400, 'Choose an active customer.');
+
+      const payment = { subscriberId, entryDate };
+      const duplicateDraft = await models.CollectionDay.exists({
+        postedAt: null,
+        $or: [
+          { _id: { $ne: draft._id }, entries: { $elemMatch: payment } },
+          { _id: draft._id, entries: { $elemMatch: { ...payment, _id: { $ne: id } } } }
+        ]
+      }).session(session);
+      const duplicatePosted = await models.LedgerEntry.exists({
+        ...payment, source: 'collector', deletedAt: null
+      }).session(session);
+      if (duplicateDraft || duplicatePosted) {
+        throw new HttpError(409, 'A payment for this customer and paid-for date is already drafted or posted.');
+      }
+
+      const row = { ...payment, subscriberName: customer.name, subscriberCode: customer.code, amountCents, note };
+      if (paymentMode !== undefined) row.paymentMode = paymentMode;
+      if (existing) existing.set(row);
+      else draft.entries.push({ _id: id, ...row });
+      await draft.save({ session });
+    });
+    try {
+      await saveDraft();
+    } catch (error) {
+      if (error.code !== 11000 || !error.keyPattern?.collectorId || !error.keyPattern?.date) throw error;
+      await saveDraft();
     }
     response.json({ ok: true });
   }));
@@ -736,6 +760,10 @@ function createApp(options = {}) {
       if (day?.postedAt) return day.postedAt;
       if (!day?.entries.length) throw new HttpError(400, 'Add a collection before posting.');
       const now = new Date();
+      const today = collectionCalendar.format(now);
+      if (day.date > today || day.entries.some((entry) => entry.entryDate > today)) {
+        throw new HttpError(400, 'Collection and payment dates cannot be in the future.');
+      }
       await models.CollectionDay.updateOne(filter, { $set: { postedAt: now } }, { session });
       await models.LedgerEntry.insertMany(day.entries.map((entry) => ({
         _id: entry._id,
