@@ -849,12 +849,12 @@ function createApp(options = {}) {
   app.post('/api/admin/subscribers', requireAuth, requireAgent, asyncRoute(async (request, response) => {
     const body = request.body || {};
     const name = String(body.name || '').trim();
-    const code = String(body.code || '').trim().toUpperCase();
+    const code = String(body.code || '').trim();
     const investmentType = String(body.investmentType || '').trim();
     const pin = String(body.pin || '');
     const phoneNumber = parsePhoneNumber(body.phoneNumber);
     if (!name || name.length > 100) throw new HttpError(400, 'Name is required (100 characters maximum).');
-    if (!/^[A-Z0-9-]{4,24}$/.test(code)) throw new HttpError(400, 'Code must be 4-24 letters, numbers, or hyphens.');
+    if (!/^[0-9]{4,24}$/.test(code)) throw new HttpError(400, 'Account code must contain 4-24 digits.');
     if (!investmentType || investmentType.length > 80) throw new HttpError(400, 'Investment type is required (80 characters maximum).');
     if (!/^\d{6,12}$/.test(pin)) throw new HttpError(400, 'PIN must contain 6-12 digits.');
     if (await models.Subscriber.exists({ code })) {

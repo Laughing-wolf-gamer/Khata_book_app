@@ -93,12 +93,12 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
 
   const firstSubscriber = await createSubscriber(
     'Asha Subscriber',
-    'SUB-1001',
+    '001001',
     '123456',
     '+91 98765 43210'
   );
-  const secondSubscriber = await createSubscriber('Ravi Subscriber', 'SUB-2002', '234567');
-  const thirdSubscriber = await createSubscriber('Mina Subscriber', 'SUB-3003', '345678');
+  const secondSubscriber = await createSubscriber('Ravi Subscriber', '2002', '234567');
+  const thirdSubscriber = await createSubscriber('Mina Subscriber', '3003', '345678');
   assert.equal(firstSubscriber.response.status, 201);
   assert.equal(secondSubscriber.response.status, 201);
   assert.equal(thirdSubscriber.response.status, 201);
@@ -112,7 +112,10 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
     { $set: { collectorId: new mongoose.Types.ObjectId(secondCollectorId) } }
   );
 
-  const invalidPhone = await createSubscriber('Bad Phone', 'SUB-4004', '456789', '123');
+  const invalidCode = await createSubscriber('Bad Code', 'SUB-4004', '456789');
+  assert.equal(invalidCode.response.status, 400);
+  assert.equal(firstSubscriber.body.subscriber.code, '001001');
+  const invalidPhone = await createSubscriber('Bad Phone', '4004', '456789', '123');
   assert.equal(invalidPhone.response.status, 400);
 
   const subscriberPhoneUpdate = await request(`/api/admin/accounts/${subscriberId}`, {
@@ -308,7 +311,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
 
   const subscriberLogin = await request('/api/login', {
     method: 'POST',
-    body: { role: 'subscriber', code: 'sub-1001', pin: '123456' }
+    body: { role: 'subscriber', code: '001001', pin: '123456' }
   });
   assert.equal(subscriberLogin.response.status, 200);
   const subscriberCookie = subscriberLogin.response.headers.get('set-cookie').split(';')[0];
@@ -329,7 +332,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
 
   const otherSubscriberLogin = await request('/api/login', {
     method: 'POST',
-    body: { role: 'subscriber', code: 'SUB-2002', pin: '234567' }
+    body: { role: 'subscriber', code: '2002', pin: '234567' }
   });
   const otherCookie = otherSubscriberLogin.response.headers.get('set-cookie').split(';')[0];
   const otherLedger = await request('/api/me', { cookie: otherCookie });

@@ -252,7 +252,7 @@
         <form id="subscriber-form" class="form">
           <div class="dialog-heading"><div><h2>Add a customer</h2><p class="subtle">Create a private login for a customer.</p></div><button class="button button-quiet" data-close-dialog="subscriber-dialog" type="button" aria-label="Close">Close</button></div>
           <label class="field"><span>Customer name</span><input id="new-name" maxlength="100" autocomplete="name" placeholder="Full name" required></label>
-          <label class="field"><span>Account code</span><input id="new-code" maxlength="24" placeholder="e.g. KH-1024" required><small>4-24 letters, numbers, or hyphens.</small></label>
+          <label class="field"><span>Account code</span><input id="new-code" type="text" inputmode="numeric" pattern="[0-9]{4,24}" minlength="4" maxlength="24" placeholder="e.g. 001024" required><small>4–24 digits.</small></label>
           <label class="field"><span>Phone number <em>optional</em></span><input id="new-phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="+91 98765 43210"></label>
           <label class="field"><span>Investment type</span><input id="new-investment" maxlength="80" placeholder="e.g. Recurring deposit" required></label>
           <label class="field"><span>Customer PIN</span><input id="new-pin" type="password" inputmode="numeric" minlength="6" maxlength="12" placeholder="6-12 digits" required></label>
