@@ -34,6 +34,8 @@
   const historyEntries = { agent: [], collector: [] };
   let collectorListsRequestVersion = 0;
   let subscriberData = null;
+  let subscriberPage = 1;
+  const subscriberGroupsPerPage = 10;
   let isLoading = false;
 
   function apiUrl(path) {
@@ -98,6 +100,12 @@
 
   function formatStatus(status) {
     return status === 'PaymentReported' ? 'Payment reported · awaiting verification' : status;
+  }
+
+  function formatPaymentMode(mode) {
+    if (mode === 'cash') return 'Cash';
+    if (mode === 'online') return 'Online';
+    return 'Unspecified';
   }
 
   function getStatusClass(status) {
@@ -216,6 +224,8 @@
   }
 
   function showSubscriber() {
+    subscriberPage = 1;
+    subscriberData = null;
     clearDashboardTimer();
     currentRole = 'subscriber';
     hideWorkspaces();
@@ -277,7 +287,7 @@
           <div class="collector-day-subscribers">${collection.entries.map((entry) => `
             <div class="collector-day-subscriber">
               <span><strong>${escapeHtml(entry.subscriberName)}</strong><small>${escapeHtml(entry.subscriberCode)}</small></span>
-              <span class="collector-day-result"><strong>${formatAmount(entry.amountCents)}</strong><small>Payment date ${escapeHtml(entry.entryDate)}</small>${entry.note ? `<small>${escapeHtml(entry.note)}</small>` : ''}</span>
+              <span class="collector-day-result"><strong>${formatAmount(entry.amountCents)}</strong><small>Payment date ${escapeHtml(entry.entryDate)}</small><small>Payment mode ${formatPaymentMode(entry.paymentMode)}</small>${entry.note ? `<small>${escapeHtml(entry.note)}</small>` : ''}</span>
             </div>
           `).join('')}</div>
         </article>
@@ -331,7 +341,7 @@
     ).join('');
     const source = entry.source === 'upi' ? 'Customer UPI report' :
       entry.source === 'collector' ? 'Collector entry' : 'Agent entry';
-    const details = [entry.note, entry.paymentReference ? `UPI ref: ${entry.paymentReference}` : '']
+    const details = [`Payment mode ${formatPaymentMode(entry.paymentMode)}`, entry.note, entry.paymentReference ? `UPI ref: ${entry.paymentReference}` : '']
       .filter(Boolean).join(' · ');
     return `<article class="entry-card">
       <div class="entry-person"><strong>${escapeHtml(entry.subscriberName)}</strong><small>${escapeHtml(entry.subscriberCode)} · ${escapeHtml(source)}</small></div>
@@ -513,6 +523,7 @@
       $('collector-subscribers').replaceChildren();
       $('collector-entries').replaceChildren();
       $('collector-post-day').hidden = true;
+      $('collector-day-total').hidden = true;
       $('collector-day-summary').textContent = 'Choose a collection day.';
       return;
     }
@@ -531,6 +542,11 @@
       <div class="collector-entry-fields">
         <label class="field"><span>Amount collected</span><input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" value="${entry ? (entry.amountCents / 100).toFixed(2) : ''}" required></label>
         <label class="field"><span>Payment date</span><input name="entryDate" type="date" value="${escapeHtml(entry?.entryDate || date)}" required></label>
+        <label class="field"><span>Payment mode</span><select name="paymentMode" required>
+          <option value="">Choose payment mode</option>
+          <option value="cash"${entry?.paymentMode === 'cash' ? ' selected' : ''}>Cash</option>
+          <option value="online"${entry?.paymentMode === 'online' ? ' selected' : ''}>Online</option>
+        </select></label>
         <label class="field"><span>Note <em>optional</em></span><input name="note" maxlength="200" value="${escapeHtml(entry?.note || '')}"></label>
       </div>
     `;
@@ -544,18 +560,21 @@
     $('collector-greeting').textContent = data.collector ? `Collection list · ${data.collector.name}` : 'Your collection list';
     const posted = Boolean(data.postedAt);
     const total = data.transactions.reduce((sum, entry) => sum + entry.amountCents, 0);
-    $('collector-day-summary').textContent = `${posted ? 'Posted and locked' : 'Draft'} · ${data.transactions.length} payments · ${formatAmount(total)}`;
+    $('collector-day-summary').textContent = `${posted ? 'Posted and locked' : 'Draft'} · ${data.transactions.length} payments`;
+    $('collector-day-amount').textContent = formatAmount(total);
+    $('collector-day-total').hidden = false;
     $('collector-post-day').hidden = posted || data.transactions.length === 0;
     $('collector-post-day').dataset.date = date;
     $('collector-subscribers').innerHTML = data.subscribers.length
       ? data.subscribers.map((customer) => {
-        const heading = `<span class="collector-subscriber-heading"><strong>${escapeHtml(customer.name)}</strong><small>${escapeHtml(customer.code)} · ${escapeHtml(customer.investmentType)}</small></span>`;
+        const heading = `<span class="collector-subscriber-heading"><strong>${escapeHtml(customer.name)}</strong><small>Code ending ${escapeHtml(customer.code.slice(-2))}</small></span>`;
         return posted
           ? `<div class="collector-subscriber-row"><div class="collector-subscriber-summary">${heading}</div></div>`
           : `<details class="collector-subscriber-row">
               <summary class="collector-subscriber-summary">${heading}<span class="collector-row-action">Add payment +</span></summary>
               <form class="collector-entry-form form" data-subscriber-id="${escapeHtml(customer.id)}">
                 ${collectionFields(date)}
+                <div class="upi-qr-wrap collector-payment-qr" aria-live="polite"></div>
                 <button class="button button-primary" type="submit">Add to draft</button>
               </form>
             </details>`;
@@ -566,8 +585,8 @@
       ? data.transactions.map((entry) => `
         <div>
           <article class="entry-card">
-            <div class="entry-person"><strong>${escapeHtml(entry.subscriberName)}</strong><small>${escapeHtml(entry.subscriberCode)}</small></div>
-            <div class="entry-meta">${escapeHtml(entry.entryDate)}${entry.note ? `<small>${escapeHtml(entry.note)}</small>` : ''}</div>
+            <div class="entry-person"><strong>${escapeHtml(entry.subscriberName)}</strong><small>Code ending ${escapeHtml(entry.subscriberCode.slice(-2))}</small></div>
+            <div class="entry-meta">${escapeHtml(entry.entryDate)}<small>Payment mode ${formatPaymentMode(entry.paymentMode)}</small>${entry.note ? `<small>${escapeHtml(entry.note)}</small>` : ''}</div>
             <div class="entry-amount">${formatAmount(entry.amountCents)}</div>
             ${posted ? '' : `<div class="entry-status">
               <button class="button button-quiet" type="button" data-edit-collection="${entry._id}">Edit</button>
@@ -580,6 +599,10 @@
 
     document.querySelectorAll('.collector-entry-form').forEach((form) => {
       bindCollectionForm(form, date);
+      const customer = form.closest('details');
+      customer.addEventListener('toggle', () => {
+        if (customer.open) loadCollectorPaymentQr(form.querySelector('.collector-payment-qr'));
+      });
     });
     $('collector-entries').querySelectorAll('[data-edit-collection]').forEach((button) => {
       button.addEventListener('click', () => {
@@ -601,6 +624,24 @@
         method: 'DELETE'
       }));
     });
+  }
+
+  async function loadCollectorPaymentQr(panel) {
+    if (panel.dataset.loaded) return;
+    panel.dataset.loaded = 'true';
+    panel.textContent = 'Loading UPI QR code…';
+    try {
+      const config = await api('/api/collector/payment-qr');
+      if (!config.available) {
+        panel.textContent = 'The agent has not configured UPI payments yet.';
+        return;
+      }
+      panel.innerHTML = `<img src="${escapeHtml(config.qrDataUrl)}" alt="Agent UPI payment QR code">
+        <strong>${escapeHtml(config.payeeName)}</strong><small>UPI ID ${escapeHtml(config.upiId)}</small>`;
+    } catch (error) {
+      panel.textContent = error.message;
+      delete panel.dataset.loaded;
+    }
   }
 
   function bindCollectionForm(form, date, entryId) {
@@ -687,7 +728,9 @@
       return;
     }
 
-    const query = new URLSearchParams(range).toString();
+    const params = new URLSearchParams(range);
+    if (role === 'collector') params.set('dateBasis', 'collection');
+    const query = params.toString();
     button.disabled = true;
     try {
       const endpoint = role === 'agent' ? '/api/admin/history' : '/api/collector/history';
@@ -738,35 +781,43 @@
       return;
     }
 
-    results.innerHTML = role === 'agent'
-      ? renderCustomerHistory(filteredEntries, results)
-      : filteredEntries.map((entry) => renderHistoryEntry(entry, role)).join('');
+    results.innerHTML = renderCustomerHistory(filteredEntries, results, role);
   }
 
-  function renderCustomerHistory(entries, results) {
+  function renderCustomerHistory(entries, results, role) {
     const expanded = new Set(Array.from(results.querySelectorAll('details[open]'), (card) => card.dataset.customerId));
     const customers = new Map();
-    for (const entry of entries) {
+    const byCollectionDay = role === 'collector';
+    const orderedEntries = byCollectionDay ? entries.slice().sort((left, right) =>
+      (right.collectionDay || right.date).localeCompare(left.collectionDay || left.date)) : entries;
+    for (const entry of orderedEntries) {
       const id = entry.subscriberId || entry.subscriberCode || entry.id;
-      if (!customers.has(id)) customers.set(id, []);
-      customers.get(id).push(entry);
+      const key = byCollectionDay ? `${id}:${entry.collectionDay || `legacy:${entry.date}`}` : id;
+      if (!customers.has(key)) customers.set(key, []);
+      customers.get(key).push(entry);
     }
     return Array.from(customers, ([id, installments]) => {
       const customer = installments[0];
       const count = installments.length;
+      const paidOn = customer.collectionDay ? `Paid on ${customer.collectionDay}` : `Paid for ${customer.date}`;
       const collectedCents = installments.reduce((total, entry) =>
         !entry.archived && (entry.status === 'Collected' || entry.status === 'Submitted')
           ? total + entry.amountCents
           : total, 0);
       return `<details class="collector-day-card" data-customer-id="${escapeHtml(id)}"${expanded.has(id) ? ' open' : ''}>
         <summary class="collector-day-heading">
-          <span><strong>${escapeHtml(customer.subscriberName)}</strong><small>${escapeHtml(customer.subscriberCode)}</small></span>
+          <span><strong>${escapeHtml(customer.subscriberName)}</strong><small>${historyAccountCode(customer, role)}</small>${byCollectionDay ? `<small>${escapeHtml(paidOn)}</small>` : ''}</span>
           <span><span><strong>Total collected ${formatAmount(collectedCents)}</strong>
             <small>${count} ${count === 1 ? 'installment' : 'installments'}</small></span></span>
         </summary>
-        <div class="entry-list collector-ledger-entries">${installments.map((entry) => renderHistoryEntry(entry, 'agent')).join('')}</div>
+        <div class="entry-list collector-ledger-entries">${installments.map((entry) => renderHistoryEntry(entry, role)).join('')}</div>
       </details>`;
     }).join('');
+  }
+
+  function historyAccountCode(entry, role) {
+    const code = entry.subscriberCode || '';
+    return role === 'collector' && code ? `Code ending ${escapeHtml(code.slice(-2))}` : escapeHtml(code);
   }
 
   function renderHistoryEntry(entry, role) {
@@ -784,10 +835,10 @@
     const sourceDetails = `${source}${entry.archived ? ' · Archived' : ''}`;
     const dates = role === 'agent'
       ? `<span>Collection date ${escapeHtml(entry.collectionDay || 'Unavailable')}</span><small>Paid-for date ${escapeHtml(entry.date)}</small>`
-      : escapeHtml(entry.date);
+      : `Paid for ${escapeHtml(entry.date)}`;
     return `<article class="entry-card history-entry-card">
-      <div class="entry-person"><strong>${escapeHtml(entry.subscriberName)}</strong><small>${escapeHtml(entry.subscriberCode)} · ${escapeHtml(sourceDetails)}</small></div>
-      <div class="entry-meta">${dates}${details ? `<small>${escapeHtml(details)}</small>` : ''}</div>
+      <div class="entry-person"><strong>${escapeHtml(entry.subscriberName)}</strong><small>${historyAccountCode(entry, role)} · ${escapeHtml(sourceDetails)}</small></div>
+      <div class="entry-meta">${dates}<small>Payment mode ${formatPaymentMode(entry.paymentMode)}</small>${details ? `<small>${escapeHtml(details)}</small>` : ''}</div>
       <div class="entry-amount">${formatAmount(entry.amountCents)}</div>
       <div class="entry-status"><span class="${getStatusClass(entry.status)}">${escapeHtml(formatStatus(entry.status))}</span></div>
     </article>`;
@@ -816,6 +867,7 @@
     if (config.available) {
       $('upi-qr-image').src = config.qrDataUrl;
       $('upi-payee-name').textContent = config.payeeName;
+      $('upi-payment-id').textContent = config.upiId ? `UPI ID ${config.upiId}` : '';
     }
   }
 
@@ -832,49 +884,61 @@
     $('account-label').textContent = subscriber.code;
     $('subscriber-greeting').textContent = `Hello, ${subscriber.name}`;
     $('subscriber-balance').textContent = formatAmount(data.balanceCents);
+    $('subscriber-lifetime-total').textContent = formatAmount(data.lifetimeInstallmentCents ?? data.balanceCents);
     $('subscriber-plan').textContent = subscriber.investmentType;
     $('subscriber-code-display').textContent = `Account ${subscriber.code}`;
 
-    const minimum = parseFilterAmount($('subscriber-amount-min').value);
-    const maximum = parseFilterAmount($('subscriber-amount-max').value);
-    const dateFrom = $('subscriber-date-from').value;
-    const dateTo = $('subscriber-date-to').value;
-    if (Number.isNaN(minimum) || Number.isNaN(maximum) ||
-        (minimum != null && maximum != null && minimum > maximum)) {
-      showMessage('subscriber-filter-message', 'Enter a valid amount range.');
-      return;
-    }
-    if (dateFrom && dateTo && dateFrom > dateTo) {
-      showMessage('subscriber-filter-message', 'The start date must be on or before the end date.');
-      return;
-    }
-    clearMessage('subscriber-filter-message');
     const status = $('subscriber-status-filter').value;
-    const entries = data.entries.filter((entry) =>
-      (minimum == null || entry.amountCents >= minimum) &&
-      (maximum == null || entry.amountCents <= maximum) &&
-      (!dateFrom || entry.date >= dateFrom) &&
-      (!dateTo || entry.date <= dateTo) &&
-      (!status || entry.status === status)
-    );
+    const entries = status ? data.entries.filter((entry) => entry.status === status) : data.entries;
+    const groupsByDate = new Map();
+    for (const entry of entries) {
+      const date = entry.collectionDay || entry.date;
+      const label = entry.collectionDay ? 'Collected on' : 'Paid for';
+      const key = `${label} ${date}`;
+      if (!groupsByDate.has(key)) groupsByDate.set(key, { date, label, entries: [], totalCents: 0 });
+      const group = groupsByDate.get(key);
+      group.entries.push(entry);
+      if (entry.status === 'Collected' || entry.status === 'Submitted') group.totalCents += entry.amountCents;
+    }
+    const groups = [...groupsByDate.values()];
     const sort = $('subscriber-sort').value;
-    entries.sort((left, right) => {
+    groups.sort((left, right) => {
       if (sort === 'date-asc') return left.date.localeCompare(right.date);
-      if (sort === 'amount-desc') return right.amountCents - left.amountCents;
-      if (sort === 'amount-asc') return left.amountCents - right.amountCents;
+      if (sort === 'amount-desc') return right.totalCents - left.totalCents || right.date.localeCompare(left.date);
+      if (sort === 'amount-asc') return left.totalCents - right.totalCents || right.date.localeCompare(left.date);
       return right.date.localeCompare(left.date);
     });
-    $('subscriber-entries').innerHTML = entries.length
-      ? entries.map((entry) => {
-        const details = [entry.note, entry.paymentReference ? `UPI ref: ${entry.paymentReference}` : '']
-          .filter(Boolean).join(' · ');
-        return `<article class="entry-card subscriber-entry-card">
-          <div class="entry-person"><strong>${escapeHtml(entry.date)}</strong>${details ? `<small>${escapeHtml(details)}</small>` : ''}</div>
-          <div class="entry-meta"><span class="${getStatusClass(entry.status)}">${escapeHtml(formatStatus(entry.status))}</span></div>
-          <div class="entry-amount">${formatAmount(entry.amountCents)}</div>
+    const pageCount = Math.max(1, Math.ceil(groups.length / subscriberGroupsPerPage));
+    subscriberPage = Math.min(Math.max(1, subscriberPage), pageCount);
+    const start = (subscriberPage - 1) * subscriberGroupsPerPage;
+    $('subscriber-pagination').hidden = pageCount === 1;
+    $('subscriber-page-previous').disabled = subscriberPage === 1;
+    $('subscriber-page-next').disabled = subscriberPage === pageCount;
+    $('subscriber-page-status').textContent = `Page ${subscriberPage} of ${pageCount}`;
+    $('subscriber-entries').innerHTML = groups.length
+      ? groups.slice(start, start + subscriberGroupsPerPage).map((group) => {
+        const installments = group.entries.map(renderSubscriberInstallment).join('');
+        return `<article class="collector-day-card">
+          <header class="collector-day-heading"><strong>${group.label} ${escapeHtml(group.date)}</strong>
+            <strong>Total collected ${formatAmount(group.totalCents)}</strong></header>
+          <div class="entry-list collector-ledger-entries">${installments}</div>
         </article>`;
       }).join('')
       : '<div class="empty-state">No entries match your filters.</div>';
+  }
+
+  function renderSubscriberInstallment(entry) {
+    const details = [entry.note, entry.paymentReference ? `UPI ref: ${entry.paymentReference}` : '']
+      .filter(Boolean).join(' · ');
+    return `<article class="entry-card subscriber-entry-card">
+      <div class="entry-person"><strong>Paid for ${escapeHtml(entry.date)}</strong>
+        <small>Paid to ${escapeHtml(entry.collectorName || (entry.source === 'upi' ? 'Agent via UPI' : entry.source === 'agent' ? 'Agent' : 'Unavailable'))}</small>
+        <small>Collected on ${escapeHtml(entry.collectionDay || 'Unavailable')}</small>
+        <small>Payment mode ${formatPaymentMode(entry.paymentMode)}</small>
+        ${details ? `<small>${escapeHtml(details)}</small>` : ''}</div>
+      <div class="entry-meta"><span class="${getStatusClass(entry.status)}">${escapeHtml(formatStatus(entry.status))}</span></div>
+      <div class="entry-amount">${formatAmount(entry.amountCents)}</div>
+    </article>`;
   }
 
   function handleLoadError(error, messageId) {
@@ -1105,6 +1169,7 @@
     $('collector-subscribers').replaceChildren();
     $('collector-entries').replaceChildren();
     $('collector-post-day').hidden = true;
+    $('collector-day-total').hidden = true;
     $('collector-day-summary').textContent = '';
     loadCollectorDashboard();
   });
@@ -1116,18 +1181,24 @@
   });
   $('refresh-subscriber').addEventListener('click', loadSubscriberLedger);
 
-  ['subscriber-date-from', 'subscriber-date-to', 'subscriber-amount-min',
-    'subscriber-amount-max', 'subscriber-status-filter', 'subscriber-sort']
+  ['subscriber-status-filter', 'subscriber-sort']
     .forEach((id) => $(id).addEventListener('input', () => {
+      subscriberPage = 1;
       if (subscriberData) renderSubscriberLedger(subscriberData);
     }));
   $('clear-subscriber-filters').addEventListener('click', () => {
-    ['subscriber-date-from', 'subscriber-date-to', 'subscriber-amount-min',
-      'subscriber-amount-max'].forEach((id) => { $(id).value = ''; });
+    subscriberPage = 1;
     $('subscriber-status-filter').value = '';
     $('subscriber-sort').value = 'date-desc';
     if (subscriberData) renderSubscriberLedger(subscriberData);
   });
+  for (const [id, direction] of [['subscriber-page-previous', -1], ['subscriber-page-next', 1]]) {
+    $(id).addEventListener('click', () => {
+      if (!subscriberData) return;
+      subscriberPage += direction;
+      renderSubscriberLedger(subscriberData);
+    });
+  }
 
   $('payment-report-form').addEventListener('submit', async (event) => {
     event.preventDefault();

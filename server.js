@@ -10,6 +10,7 @@ const QRCode = require('qrcode');
 const SESSION_COOKIE = 'khata_session';
 const SESSION_SECONDS = 7 * 24 * 60 * 60;
 const VALID_STATUSES = new Set(['Collected', 'Submitted', 'Voided', 'PaymentReported']);
+const PAYMENT_MODES = ['cash', 'online'];
 const ACCOUNT_ROLES = new Set(['subscriber', 'collector']);
 
 class HttpError extends Error {
@@ -49,6 +50,7 @@ function createModels(connection) {
     amountCents: { type: Number, required: true, min: 1 },
     note: { type: String, default: '' },
     paymentReference: { type: String, default: '' },
+    paymentMode: { type: String, enum: PAYMENT_MODES },
     createdAt: { type: Date, required: true },
     statusHistory: { type: [statusHistorySchema], required: true },
     deletedAt: { type: Date, default: null }
@@ -58,6 +60,7 @@ function createModels(connection) {
   entrySchema.index({ collectionKey: 1 }, { unique: true, sparse: true });
 
   const collectionRowSchema = new mongoose.Schema({
+    paymentMode: { type: String, enum: PAYMENT_MODES },
     subscriberId: { type: mongoose.Schema.Types.ObjectId, required: true },
     subscriberName: { type: String, required: true },
     subscriberCode: { type: String, required: true },
@@ -360,6 +363,7 @@ function createApp(options = {}) {
         amountCents: row.amountCents,
         note: row.note,
         paymentReference: row.paymentReference || '',
+        paymentMode: row.paymentMode || (row.source === 'upi' ? 'online' : null),
         source: row.source || 'agent',
         collectorId: row.collectorId ? String(row.collectorId) : '',
         archived: Boolean(row.deletedAt),
@@ -379,11 +383,14 @@ function createApp(options = {}) {
     return { $gte: from, $lte: to };
   }
 
-  async function getHistoryRows(request, filter) {
-    const entryDate = getHistoryDateRange(request.query);
+  async function getHistoryRows(request, filter, byCollectionDay = false) {
+    const dateRange = getHistoryDateRange(request.query);
+    const dateFilter = byCollectionDay ? {
+      $or: [{ collectionDay: dateRange }, { collectionDay: null, entryDate: dateRange }]
+    } : { entryDate: dateRange };
     const rows = await getEntryRows({
       ...filter,
-      ...(entryDate ? { entryDate } : {})
+      ...(dateRange ? dateFilter : {})
     }, true);
     const subscriberIds = [...new Set(rows.map((row) => row.subscriberId))];
     const subscribers = subscriberIds.length
@@ -419,6 +426,7 @@ function createApp(options = {}) {
         amountCents: row.amountCents,
         note: row.note,
         paymentReference: row.paymentReference,
+        paymentMode: row.paymentMode,
         source: row.source,
         status: row.status
       };
@@ -519,6 +527,11 @@ function createApp(options = {}) {
       return next(new HttpError(401, 'This customer account is inactive.'));
     }
     const entries = await getEntryRows({ subscriberId: subscriber._id });
+    const collectorIds = [...new Set(entries.map((entry) => entry.collectorId).filter(Boolean))];
+    const collectors = collectorIds.length
+      ? await models.Subscriber.find({ _id: { $in: collectorIds } }).select('name').lean()
+      : [];
+    const collectorNames = new Map(collectors.map((collector) => [String(collector._id), collector.name]));
     const balanceCents = entries.reduce(
       (sum, entry) => sum + (entry.status === 'Submitted' ? entry.amountCents : 0),
       0
@@ -527,18 +540,24 @@ function createApp(options = {}) {
       role: 'subscriber',
       subscriber: safeAccount(subscriber),
       balanceCents,
+      lifetimeInstallmentCents: entries.reduce((total, entry) =>
+        entry.status === 'Collected' || entry.status === 'Submitted' ? total + entry.amountCents : total, 0),
       entries: entries.map((entry) => ({
         id: entry.id,
         date: entry.entryDate,
+        collectionDay: entry.collectionDay,
+        collectorName: collectorNames.get(entry.collectorId) || '',
+        source: entry.source,
         amountCents: entry.amountCents,
         note: entry.note,
         paymentReference: entry.paymentReference,
+        paymentMode: entry.paymentMode,
         status: entry.status
       }))
     });
   }));
 
-  app.get('/api/me/payment-qr', requireAuth, requireSubscriber, asyncRoute(async (request, response) => {
+  const sendPaymentQr = asyncRoute(async (request, response) => {
     if (!upiId || !upiPayeeName) {
       return response.json({ available: false });
     }
@@ -556,8 +575,10 @@ function createApp(options = {}) {
       margin: 1,
       width: 260
     });
-    response.json({ available: true, payeeName: upiPayeeName, qrDataUrl });
-  }));
+    response.json({ available: true, upiId, payeeName: upiPayeeName, qrDataUrl });
+  });
+  app.get('/api/me/payment-qr', requireAuth, requireSubscriber, sendPaymentQr);
+  app.get('/api/collector/payment-qr', requireAuth, requireCollector, sendPaymentQr);
 
   app.post('/api/me/payment-reports', requireAuth, requireSubscriber, asyncRoute(async (request, response) => {
     if (!upiId || !upiPayeeName) {
@@ -616,7 +637,7 @@ function createApp(options = {}) {
     const [collector, subscribers, day] = await Promise.all([
       models.Subscriber.findById(request.auth.accountId).select('name').lean(),
       models.Subscriber.find({ role: 'subscriber', active: true })
-        .select('name code investmentType').sort({ name: 1 }).lean(),
+        .select('name code').sort({ name: 1 }).lean(),
       models.CollectionDay.findOne({ collectorId: request.auth.accountId, date }).lean()
     ]);
     response.json({
@@ -625,11 +646,13 @@ function createApp(options = {}) {
       subscribers: subscribers.map((subscriber) => ({
         id: String(subscriber._id),
         name: subscriber.name,
-        code: subscriber.code,
-        investmentType: subscriber.investmentType || ''
+        code: subscriber.code.slice(-2)
       })),
       postedAt: day?.postedAt || null,
-      transactions: day?.entries || []
+      transactions: (day?.entries || []).map((entry) => ({
+        ...entry,
+        subscriberCode: entry.subscriberCode.slice(-2)
+      }))
     });
   }));
 
@@ -637,8 +660,8 @@ function createApp(options = {}) {
     const entries = await getHistoryRows(request, {
       collectorId: request.auth.accountId,
       source: 'collector'
-    });
-    response.json({ entries });
+    }, request.query.dateBasis === 'collection');
+    response.json({ entries: entries.map((entry) => ({ ...entry, subscriberCode: entry.subscriberCode.slice(-2) })) });
   }));
 
   function collectionDayFilter(request) {
@@ -650,18 +673,22 @@ function createApp(options = {}) {
   app.put('/api/collector/days/:date/entries/:id', requireAuth, requireCollector, asyncRoute(async (request, response) => {
     const day = collectionDayFilter(request);
     const id = request.params.id;
-    const { subscriberId, entryDate, amount, edit } = request.body || {};
+    const { subscriberId, entryDate, amount, edit, paymentMode } = request.body || {};
     const note = String(request.body?.note || '').trim();
     if (!mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(subscriberId) || !validDate(entryDate)) {
       throw new HttpError(400, 'Choose a customer and a valid payment date.');
     }
     if (note.length > 200) throw new HttpError(400, 'Note must be 200 characters or fewer.');
+    if (paymentMode !== undefined && !PAYMENT_MODES.includes(paymentMode)) {
+      throw new HttpError(400, 'Choose Cash or Online as the payment mode.');
+    }
     const amountCents = parseAmountToCents(amount);
     const customer = await models.Subscriber.findOne({ _id: subscriberId, active: true, role: 'subscriber' })
       .select('name code').lean();
     if (!customer) throw new HttpError(400, 'Choose an active customer.');
 
-    const row = { _id: id, subscriberId, subscriberName: customer.name, subscriberCode: customer.code, entryDate, amountCents, note };
+    const row = { subscriberId, subscriberName: customer.name, subscriberCode: customer.code, entryDate, amountCents, note };
+    if (paymentMode !== undefined) row.paymentMode = paymentMode;
     if (!edit) {
       try {
         await models.CollectionDay.updateOne(day, { $setOnInsert: day }, { upsert: true });
@@ -673,11 +700,12 @@ function createApp(options = {}) {
     const filter = { ...day, postedAt: null };
     const result = edit
       ? await models.CollectionDay.updateOne(
-        { ...filter, 'entries._id': id }, { $set: { 'entries.$': row } }
+        { ...filter, 'entries._id': id },
+        { $set: Object.fromEntries(Object.entries(row).map(([field, value]) => [`entries.$.${field}`, value])) }
       )
       : await models.CollectionDay.updateOne(
         { ...filter, 'entries._id': { $ne: id }, 'entries.499': { $exists: false } },
-        { $push: { entries: row } }
+        { $push: { entries: { _id: id, ...row } } }
       );
     if (!result.matchedCount) {
       const existing = await models.CollectionDay.findOne(day).lean();
@@ -719,6 +747,7 @@ function createApp(options = {}) {
         collectionKey: `${entry.subscriberId}:${entry.entryDate}`,
         entryDate: entry.entryDate,
         amountCents: entry.amountCents,
+        paymentMode: entry.paymentMode,
         note: entry.note,
         createdAt: now,
         statusHistory: [{ status: 'Collected', changedAt: now }]
@@ -758,6 +787,7 @@ function createApp(options = {}) {
         subscriberCode: customer?.code || '',
         entryDate: entry.entryDate,
         amountCents: entry.amountCents,
+        paymentMode: entry.paymentMode,
         note: entry.note
       });
     }
@@ -802,6 +832,7 @@ function createApp(options = {}) {
         amountCents: entry.amountCents,
         note: entry.note,
         paymentReference: entry.paymentReference,
+        paymentMode: entry.paymentMode,
         source: entry.source,
         status: entry.status
       };

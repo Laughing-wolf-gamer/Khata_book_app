@@ -176,13 +176,17 @@
           <div id="collector-subscribers" class="collector-subscriber-list"></div>
         </section>
         <section class="panel section-panel">
-          <div class="section-heading"><span class="section-number">02</span><div><h2>Daily collection</h2><p id="collector-day-summary" aria-live="polite"></p></div></div>
+          <div class="section-heading"><span class="section-number">02</span><div><h2>Daily collection</h2>
+            <div aria-live="polite"><p id="collector-day-summary"></p>
+              <div id="collector-day-total" class="collector-day-total" hidden>Total collected <strong id="collector-day-amount"></strong></div>
+            </div>
+          </div></div>
           <div id="collector-entries" class="entry-list"></div>
           <button id="collector-post-day" class="button button-primary" type="button" hidden>Post daily collection</button>
         </section>
         </div>
         <section id="collector-history-panel" class="panel section-panel history-panel" role="tabpanel" aria-labelledby="collector-history-tab" hidden>
-          <div class="section-heading"><span class="section-number">✦</span><div><h2>Collection history</h2><p>Review your recorded collections for the selected period.</p></div></div>
+          <div class="section-heading"><span class="section-number">✦</span><div><h2>Collection history</h2><p>Open a customer’s daily collection to see the installments.</p></div></div>
           <form id="collector-history-filter" class="history-filter">
             <label class="field"><span>Period</span><select id="collector-history-period">
               <option value="7d">Last 7 days</option><option value="30d">Last 30 days</option>
@@ -210,31 +214,32 @@
           <button id="refresh-subscriber" class="button button-outline" type="button">Refresh</button>
         </div>
         <section class="balance-card">
-          <div class="balance-top"><span class="balance-symbol" aria-hidden="true">↗</span><span class="balance-label">Recorded as submitted</span></div>
-          <div id="subscriber-balance" class="balance-value">0.00</div>
+          <div class="balance-top"><span class="balance-symbol" aria-hidden="true">↗</span><span class="balance-label">Lifetime installments paid</span></div>
+          <div id="subscriber-lifetime-total" class="balance-value">0.00</div>
+          <div class="balance-bottom"><span>Recorded as submitted</span><strong id="subscriber-balance">0.00</strong></div>
           <div class="balance-bottom"><span id="subscriber-plan"></span><span id="subscriber-code-display"></span></div>
         </section>
         <section class="panel subscriber-filters">
           <div class="public-filter-grid subscriber-filter-grid">
-            <label class="field"><span>Date from</span><input id="subscriber-date-from" type="date"></label>
-            <label class="field"><span>Date through</span><input id="subscriber-date-to" type="date"></label>
-            <label class="field"><span>Minimum amount</span><input id="subscriber-amount-min" type="number" min="0" step="0.01" inputmode="decimal"></label>
-            <label class="field"><span>Maximum amount</span><input id="subscriber-amount-max" type="number" min="0" step="0.01" inputmode="decimal"></label>
             <label class="field"><span>Status</span><select id="subscriber-status-filter"><option value="">All statuses</option><option>Collected</option><option>Submitted</option><option>PaymentReported</option><option>Voided</option></select></label>
-            <label class="field"><span>Sort by</span><select id="subscriber-sort"><option value="date-desc">Date: newest first</option><option value="date-asc">Date: oldest first</option><option value="amount-desc">Amount: high to low</option><option value="amount-asc">Amount: low to high</option></select></label>
+            <label class="field"><span>Sort groups by</span><select id="subscriber-sort"><option value="date-desc">Date: newest first</option><option value="date-asc">Date: oldest first</option><option value="amount-desc">Total: high to low</option><option value="amount-asc">Total: low to high</option></select></label>
             <button id="clear-subscriber-filters" class="button button-outline" type="button">Clear filters</button>
           </div>
-          <div id="subscriber-filter-message" class="message error" role="alert" hidden></div>
         </section>
         <section class="panel history-panel">
-          <div class="section-heading"><span class="section-number">✦</span><div><h2>My contribution history</h2><p>Collected and reported payments are not included in the submitted total.</p></div></div>
+          <div class="section-heading"><span class="section-number">✦</span><div><h2>My contribution history</h2></div></div>
           <div id="subscriber-entries" class="entry-list"></div>
+          <nav id="subscriber-pagination" class="subscriber-pagination" aria-label="Contribution history pages" hidden>
+            <button id="subscriber-page-previous" class="button button-outline" type="button">Previous</button>
+            <span id="subscriber-page-status" aria-live="polite"></span>
+            <button id="subscriber-page-next" class="button button-outline" type="button">Next</button>
+          </nav>
           <div id="subscriber-error" class="message error" role="alert" hidden></div>
         </section>
         <section id="upi-payment-panel" class="panel section-panel" hidden>
           <div class="section-heading"><span class="section-number">₹</span><div><h2>Pay by UPI</h2><p>Scan the shared agent QR, then report your payment. The agent verifies it before it counts as submitted.</p></div></div>
           <div id="upi-configured-view" class="upi-layout" hidden>
-            <div class="upi-qr-wrap"><img id="upi-qr-image" alt="Shared UPI payment QR code"><strong id="upi-payee-name"></strong><small>Enter the installment amount in your UPI app.</small></div>
+            <div class="upi-qr-wrap"><img id="upi-qr-image" alt="Shared UPI payment QR code"><strong id="upi-payee-name"></strong><small id="upi-payment-id"></small><small>Enter the installment amount in your UPI app.</small></div>
             <form id="payment-report-form" class="form">
               <label class="field"><span>Amount paid</span><input id="payment-report-amount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" required></label>
               <label class="field"><span>Payment date</span><input id="payment-report-date" type="date" required></label>

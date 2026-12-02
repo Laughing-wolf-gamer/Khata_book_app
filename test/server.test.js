@@ -144,6 +144,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
     authorization: collectorAuth
   });
   assert.equal(collectorDashboard.response.status, 200);
+  assert.deepEqual(collectorDashboard.body.subscribers[0], { id: subscriberId, name: 'Asha Subscriber', code: '01' });
   assert.deepEqual(
     collectorDashboard.body.subscribers.map((item) => item.id),
     [subscriberId, thirdSubscriberId, otherSubscriberId]
@@ -181,11 +182,12 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
     authorization: collectorAuth,
     body
   });
-  const collectionBody = { subscriberId, amount: '25.50', entryDate: '2026-12-01', note: 'Cash collected' };
+  const collectionBody = { subscriberId, amount: '25.50', entryDate: '2026-12-01', note: 'Cash collected', paymentMode: 'cash' };
+  assert.equal((await saveDraft(collectionId, { ...collectionBody, paymentMode: 'other' })).response.status, 400);
   assert.equal((await saveDraft(collectionId, collectionBody)).response.status, 200);
   assert.equal((await saveDraft(collectionId, collectionBody)).response.status, 200);
   assert.equal((await saveDraft(secondId, {
-    subscriberId, amount: '12.00', entryDate: '2026-11-29'
+    subscriberId, amount: '12.00', entryDate: '2026-11-29', paymentMode: 'online'
   })).response.status, 200);
   assert.equal((await saveDraft(secondId, {
     subscriberId, amount: '15.00', entryDate: '2026-11-29', edit: true
@@ -206,6 +208,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   const [report] = (await request(agentHistoryUrl, { cookie: agentCookie })).body.collections;
   assert.equal(report.name, 'Kiran Collector');
   assert.equal(report.totalCents, 4050);
+  assert.deepEqual(report.entries.map((entry) => entry.paymentMode), ['cash', 'online']);
   assert.deepEqual(report.entries.map((item) => [item.subscriberName, item.entryDate]), [
     ['Asha Subscriber', '2026-12-01'], ['Asha Subscriber', '2026-11-29']
   ]);
@@ -247,6 +250,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   assert.equal(sameDayDashboard.response.status, 200);
   assert.ok(sameDayDashboard.body.subscribers.some((item) => item.id === subscriberId));
   assert.equal(sameDayDashboard.body.transactions.length, 2);
+  assert.ok(sameDayDashboard.body.transactions.every((entry) => entry.subscriberCode === '01'));
   assert.equal(sameDayDashboard.body.postedAt, posted.body.postedAt);
 
   const nextDayDashboard = await request('/api/collector/dashboard?date=2026-12-02', {
@@ -291,6 +295,15 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   assert.equal(collectorHistory.body.entries.length, 1);
   assert.equal(collectorHistory.body.entries[0].id, collectionId);
   assert.equal(collectorHistory.body.entries[0].subscriberName, 'Asha Subscriber');
+  assert.equal(collectorHistory.body.entries[0].subscriberCode, '01');
+  assert.equal(collectorHistory.body.entries[0].paymentMode, 'cash');
+  const collectionDayHistory = await request(
+    '/api/collector/history?dateBasis=collection&from=2026-12-01&to=2026-12-01',
+    { authorization: collectorAuth }
+  );
+  assert.deepEqual(collectionDayHistory.body.entries.map(({ date, collectionDay }) => [date, collectionDay]), [
+    ['2026-12-01', '2026-12-01'], ['2026-11-29', '2026-12-01']
+  ]);
 
   const collectorHistoryInvalidRange = await request(
     '/api/collector/history?from=2026-12-02&to=2026-12-01',
@@ -319,8 +332,14 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   const qr = await request('/api/me/payment-qr', { cookie: subscriberCookie });
   assert.equal(qr.response.status, 200);
   assert.equal(qr.body.available, true);
+  assert.equal(qr.body.upiId, 'agent@upi');
   assert.equal(qr.body.payeeName, 'Agent Ledger');
   assert.match(qr.body.qrDataUrl, /^data:image\/png;base64,/);
+  const collectorQr = await request('/api/collector/payment-qr', { authorization: collectorAuth });
+  assert.equal(collectorQr.response.status, 200);
+  assert.deepEqual(collectorQr.body, qr.body);
+  const unauthorizedQr = await request('/api/collector/payment-qr', { cookie: subscriberCookie });
+  assert.equal(unauthorizedQr.response.status, 403);
 
   const subscriberLedger = await request('/api/me', { cookie: subscriberCookie });
   assert.equal(subscriberLedger.response.status, 200);
@@ -329,6 +348,11 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   assert.equal(subscriberLedger.body.entries.length, 2);
   assert.equal(subscriberLedger.body.entries[0].amountCents, 2550);
   assert.equal(subscriberLedger.body.balanceCents, 0);
+  assert.equal(subscriberLedger.body.lifetimeInstallmentCents, 4050);
+  const earlierInstallment = subscriberLedger.body.entries.find((entry) => entry.date === '2026-11-29');
+  assert.equal(earlierInstallment.collectionDay, '2026-12-01');
+  assert.equal(earlierInstallment.collectorName, 'Kiran Collector');
+  assert.equal(earlierInstallment.paymentMode, 'online');
 
   const otherSubscriberLogin = await request('/api/login', {
     method: 'POST',
@@ -372,7 +396,10 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   assert.equal(agentHistory.response.status, 200);
   assert.equal(agentHistory.body.entries.length, 2);
   assert.ok(agentHistory.body.entries.every((entry) => entry.subscriberId === subscriberId));
+  assert.ok(agentHistory.body.entries.every((entry) => entry.subscriberCode === '001001'));
   assert.equal(agentHistory.body.entries.find((entry) => entry.source === 'upi').collectionDay, null);
+  assert.equal(agentHistory.body.entries.find((entry) => entry.source === 'upi').paymentMode, 'online');
+  assert.equal(agentHistory.body.entries.find((entry) => entry.source === 'collector').paymentMode, 'cash');
   const installmentHistory = await request('/api/admin/history?from=2026-11-29&to=2026-11-29', { cookie: agentCookie });
   assert.deepEqual(installmentHistory.body.entries.map(({ date, collectionDay }) => [date, collectionDay]), [
     ['2026-11-29', '2026-12-01']
@@ -398,6 +425,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   const reportedLedger = await request('/api/me', { cookie: subscriberCookie });
   assert.equal(reportedLedger.body.entries.length, 3);
   assert.equal(reportedLedger.body.balanceCents, 0);
+  assert.equal(reportedLedger.body.lifetimeInstallmentCents, 4050);
   assert.equal(reportedLedger.body.entries[0].status, 'PaymentReported');
 
   const agentDashboard = await request('/api/admin/dashboard', { cookie: agentCookie });
