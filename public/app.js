@@ -34,8 +34,8 @@
   const historyEntries = { agent: [], collector: [] };
   let collectorListsRequestVersion = 0;
   let subscriberData = null;
-  let subscriberPage = 1;
-  const subscriberGroupsPerPage = 10;
+  const listPages = new Map();
+  const cardsPerPage = 10;
   let isLoading = false;
 
   function apiUrl(path) {
@@ -108,6 +108,20 @@
     return 'Unspecified';
   }
 
+  function formatInstallmentPeriod(date, frequency) {
+    return frequency === 'monthly' ? date.slice(0, 7) : date;
+  }
+
+  function setInstallmentPeriodField(id, frequency, date) {
+    const field = $(id);
+    const type = frequency === 'monthly' ? 'month' : 'date';
+    if (date || field.type !== type || !field.value) {
+      field.type = type;
+      field.value = formatInstallmentPeriod(date || localDateValue(), frequency);
+    }
+    $(`${id}-label`).textContent = type === 'month' ? 'Paid-for month' : 'Paid-for date';
+  }
+
   function getStatusClass(status) {
     if (status === 'Submitted') return 'badge badge-submitted';
     if (status === 'Voided') return 'badge badge-voided';
@@ -145,6 +159,9 @@
   }
 
   function hideWorkspaces() {
+    listPages.clear();
+    if ($('collector-payment-dialog').open) $('collector-payment-dialog').close();
+    if ($('agent-account-edit-dialog').open) $('agent-account-edit-dialog').close();
     $('login-view').hidden = true;
     $('server-setup-view').hidden = true;
     $('agent-view').hidden = true;
@@ -203,7 +220,7 @@
     $('account-label').textContent = 'Agent';
     setWorkspaceTab('agent', 'workspace');
     dashboardTimer = window.setInterval(() => {
-      if (currentRole === 'agent' && !document.hidden) loadAgentDashboard();
+      if (currentRole === 'agent' && !document.hidden && !$('agent-account-edit-dialog').open) loadAgentDashboard();
     }, 60000);
     loadAgentDashboard();
   }
@@ -216,15 +233,15 @@
     $('account-actions').hidden = false;
     $('server-settings-button').hidden = true;
     setWorkspaceTab('collector', 'workspace');
+    setCollectorCustomerTab('daily');
     dashboardTimer = window.setInterval(() => {
       if (currentRole === 'collector' && !document.hidden && !savingCollection && !$('collector-view').contains(document.activeElement) &&
-          !$('collector-view').querySelector('details[open], .collector-edit-form')) loadCollectorDashboard();
+          !$('collector-payment-dialog').open && !$('collector-view').querySelector('.collector-edit-form')) loadCollectorDashboard();
     }, 30000);
     loadCollectorDashboard();
   }
 
   function showSubscriber() {
-    subscriberPage = 1;
     subscriberData = null;
     clearDashboardTimer();
     currentRole = 'subscriber';
@@ -256,6 +273,7 @@
     clearMessage('agent-collector-lists-error');
     const date = $('agent-collector-list-date').value;
     const collector = $('agent-collector-list-search').value.trim();
+    const frequency = $('agent-collector-list-frequency').value;
     if (!date) {
       showMessage('agent-collector-lists-error', 'Choose a collection day.');
       return;
@@ -263,6 +281,7 @@
     try {
       const filters = new URLSearchParams({ date });
       if (collector) filters.set('collector', collector);
+      if (frequency) filters.set('frequency', frequency);
       const data = await api(`/api/admin/posted-collections?${filters}`);
       if (version === collectorListsRequestVersion) {
         renderAgentCollectorLists(data, date, collector);
@@ -277,8 +296,9 @@
   function renderAgentCollectorLists(data, date, collector) {
     $('agent-collector-lists-note').textContent =
       `All collectors total for ${date} · ${formatAmount(data.totalCents)}`;
-    $('agent-collector-lists').innerHTML = data.collections.length
-      ? data.collections.map((collection) => `
+    const collections = paginate('agent-collector-history', data.collections, () => renderAgentCollectorLists(data, date, collector));
+    $('agent-collector-lists').innerHTML = collections.length
+      ? collections.map((collection) => `
         <article class="collector-day-card">
           <header class="collector-day-heading">
             <span><strong>${escapeHtml(collection.name)}</strong><small>${escapeHtml(collection.code)}</small></span>
@@ -287,7 +307,7 @@
           <div class="collector-day-subscribers">${collection.entries.map((entry) => `
             <div class="collector-day-subscriber">
               <span><strong>${escapeHtml(entry.subscriberName)}</strong><small>${escapeHtml(entry.subscriberCode)}</small></span>
-              <span class="collector-day-result"><strong>${formatAmount(entry.amountCents)}</strong><small>Payment date ${escapeHtml(entry.entryDate)}</small><small>Payment mode ${formatPaymentMode(entry.paymentMode)}</small>${entry.note ? `<small>${escapeHtml(entry.note)}</small>` : ''}</span>
+              <span class="collector-day-result"><strong>${formatAmount(entry.amountCents)}</strong><small>Paid for ${escapeHtml(formatInstallmentPeriod(entry.entryDate, entry.installmentFrequency))}</small><small>Payment mode ${formatPaymentMode(entry.paymentMode)}</small>${entry.note ? `<small>${escapeHtml(entry.note)}</small>` : ''}</span>
             </div>
           `).join('')}</div>
         </article>
@@ -297,30 +317,89 @@
 
   function renderAccountCard(account) {
     const subscriber = account.role === 'subscriber';
+    return `<article class="account-card">
+      <button class="account-card-summary" type="button" data-edit-account="${escapeHtml(account.id)}" aria-haspopup="dialog">
+        <span class="account-card-title"><strong>${escapeHtml(account.name)}</strong><small>${subscriber ? 'Customer' : 'Collector'} · ${escapeHtml(account.code)}</small></span>
+        <span class="${account.active ? 'badge badge-submitted' : 'badge badge-voided'}">${account.active ? 'Active' : 'Inactive'}</span>
+        <span class="collector-row-action">Edit</span>
+      </button>
+    </article>`;
+  }
+
+  function openAgentAccountEditor(account) {
+    const subscriber = account.role === 'subscriber';
+    const dialog = $('agent-account-edit-dialog');
+    const container = $('agent-account-edit-fields');
+    $('agent-account-edit-title').textContent = subscriber ? 'Edit customer' : 'Edit collector';
+    $('agent-account-edit-description').textContent = `${account.name} · ${account.code}`;
+    clearMessage('agent-account-edit-error');
     const investmentType = subscriber
       ? `<label class="field"><span>Investment type</span><input name="investmentType" maxlength="80" value="${escapeHtml(account.investmentType)}" required></label>`
       : '';
-    return `<article class="account-card">
-      <details class="account-details">
-        <summary class="account-card-summary">
-          <span class="account-card-title"><strong>${escapeHtml(account.name)}</strong><small>${subscriber ? 'Customer' : 'Collector'} · ${escapeHtml(account.code)}</small></span>
-          <span class="${account.active ? 'badge badge-submitted' : 'badge badge-voided'}">${account.active ? 'Active' : 'Inactive'}</span>
-        </summary>
-        <form class="account-edit-form form" data-account-id="${escapeHtml(account.id)}" data-role="${account.role}">
+    const dailyInstallment = subscriber
+      ? `<label class="field"><span>Installment type</span><select name="installmentFrequency"><option value="daily">Daily</option><option value="monthly"${account.installmentFrequency === 'monthly' ? ' selected' : ''}>Monthly</option></select></label>
+        <label class="field"><span>Amount per installment (₹) <em>optional</em></span><input name="dailyInstallmentAmount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" value="${account.dailyInstallmentCents == null ? '' : (account.dailyInstallmentCents / 100).toFixed(2)}"><small>Reference for collectors.</small></label>`
+      : '';
+    container.innerHTML = `<form class="account-edit-form form">
           <label class="field"><span>Name</span><input name="name" maxlength="100" value="${escapeHtml(account.name)}" required></label>
           <label class="field"><span>Code</span><input name="code" maxlength="24" value="${escapeHtml(account.code)}" required></label>
           <label class="field"><span>Phone number <em>optional</em></span><input name="phoneNumber" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" value="${escapeHtml(account.phoneNumber)}"></label>
           ${investmentType}
+          ${dailyInstallment}
           <label class="field"><span>Reset PIN <em>optional</em></span><input name="pin" type="password" inputmode="numeric" minlength="6" maxlength="12" autocomplete="new-password"></label>
           <label class="active-toggle"><input name="active" type="checkbox"${account.active ? ' checked' : ''}> Active account</label>
-          <button class="button button-outline full" type="submit">Save account changes</button>
+          <button class="button button-primary full" type="submit">Save account changes</button>
         </form>
         <div class="account-actions-row">
-          <button class="button button-quiet" data-action="change-role" data-account-id="${escapeHtml(account.id)}" data-role="${account.role}" type="button">Make ${subscriber ? 'collector' : 'customer'}</button>
-          ${account.active ? `<button class="button button-quiet danger-action" data-action="remove-account" data-account-id="${escapeHtml(account.id)}" type="button">Deactivate</button>` : ''}
-        </div>
-      </details>
-    </article>`;
+          <button class="button button-quiet" data-action="change-role" type="button">Make ${subscriber ? 'collector' : 'customer'}</button>
+          ${account.active ? '<button class="button button-quiet danger-action" data-action="remove-account" type="button">Deactivate</button>' : ''}
+        </div>`;
+
+    const accountUrl = `/api/admin/accounts/${encodeURIComponent(account.id)}`;
+    const form = container.querySelector('form');
+    const buttons = Array.from(container.querySelectorAll('button'));
+    let saving = false;
+    async function applyAccountChange(method, payload, suffix = '') {
+      if (saving) return;
+      saving = true;
+      buttons.forEach((button) => { button.disabled = true; });
+      clearMessage('agent-account-edit-error');
+      try {
+        await api(accountUrl + suffix, { method, body: JSON.stringify(payload) });
+        if (form.isConnected && dialog.open) dialog.close();
+        if (currentRole === 'agent') await loadAgentDashboard();
+      } catch (error) {
+        if (form.isConnected && dialog.open) handleLoadError(error, 'agent-account-edit-error');
+        else if (currentRole === 'agent') handleLoadError(error, 'agent-error');
+      } finally {
+        saving = false;
+        buttons.forEach((button) => { button.disabled = false; });
+      }
+    }
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const fields = new FormData(form);
+      const changes = Object.fromEntries(fields);
+      changes.active = fields.get('active') === 'on';
+      if (!changes.pin) delete changes.pin;
+      applyAccountChange('PATCH', changes);
+    });
+    container.querySelector('[data-action="change-role"]').addEventListener('click', () => {
+      const changes = { role: subscriber ? 'collector' : 'subscriber' };
+      if (!subscriber) {
+        const investmentType = window.prompt('Investment type for this customer:', 'Savings plan');
+        if (investmentType === null) return;
+        changes.investmentType = investmentType;
+      }
+      if (window.confirm(`Change this account to ${subscriber ? 'collector' : 'customer'}? Existing ledger history will be kept.`)) {
+        applyAccountChange('PATCH', changes, '/role');
+      }
+    });
+    container.querySelector('[data-action="remove-account"]')?.addEventListener('click', () => {
+      if (window.confirm('Deactivate this account? Ledger history will be preserved.')) applyAccountChange('DELETE', {});
+    });
+    dialog.showModal();
   }
 
   function setAgentAccountTab(tab) {
@@ -334,6 +413,36 @@
     $('agent-collectors-panel').hidden = showSubscribers;
   }
 
+  function paginate(key, items, render) {
+    const count = Math.max(1, Math.ceil(items.length / cardsPerPage));
+    const page = Math.min(Math.max(1, listPages.get(key) || 1), count);
+    listPages.set(key, page);
+    const nav = $(`${key}-pagination`);
+    nav.hidden = count === 1;
+    nav.querySelector('[data-page-step="-1"]').disabled = page === 1;
+    nav.querySelector('[data-page-step="1"]').disabled = page === count;
+    nav.querySelector('[data-page-status]').textContent = `Page ${page} of ${count}`;
+    nav.onclick = (event) => {
+      const button = event.target.closest('[data-page-step]');
+      if (!button || button.disabled) return;
+      listPages.set(key, page + Number(button.dataset.pageStep));
+      render();
+    };
+    const start = (page - 1) * cardsPerPage;
+    return items.slice(start, start + cardsPerPage);
+  }
+
+  function renderAgentAccountList(accounts, type) {
+    const isCustomer = type === 'customers';
+    const list = $(isCustomer ? 'subscriber-list' : 'collector-list');
+    const page = paginate(`agent-${type}`, accounts, () => renderAgentAccountList(accounts, type));
+    list.innerHTML = page.length ? page.map(renderAccountCard).join('')
+      : `<div class="empty-state">${isCustomer ? 'No customer accounts yet.' : 'No collectors yet. Create one above.'}</div>`;
+    list.querySelectorAll('[data-edit-account]').forEach((button, index) => {
+      button.addEventListener('click', () => openAgentAccountEditor(page[index]));
+    });
+  }
+
   function renderAgentLedgerEntry(entry) {
     const statuses = ['Collected', 'Submitted', 'PaymentReported', 'Voided'];
     const options = statuses.map((status) =>
@@ -345,7 +454,7 @@
       .filter(Boolean).join(' · ');
     return `<article class="entry-card">
       <div class="entry-person"><strong>${escapeHtml(entry.subscriberName)}</strong><small>${escapeHtml(entry.subscriberCode)} · ${escapeHtml(source)}</small></div>
-      <div class="entry-meta">${escapeHtml(entry.date)}${details ? `<small>${escapeHtml(details)}</small>` : ''}</div>
+      <div class="entry-meta">${escapeHtml(formatInstallmentPeriod(entry.date, entry.installmentFrequency))}${details ? `<small>${escapeHtml(details)}</small>` : ''}</div>
       <div class="entry-amount">${formatAmount(entry.amountCents)}</div>
       <div class="entry-controls">
         <select class="status-select" data-entry-id="${escapeHtml(entry.id)}" aria-label="Update status for ${escapeHtml(entry.subscriberName)}">${options}</select>
@@ -372,12 +481,8 @@
 
     $('subscriber-tab-count').textContent = String(data.subscribers.length);
     $('collector-tab-count').textContent = String(data.collectors.length);
-    $('subscriber-list').innerHTML = data.subscribers.length
-      ? data.subscribers.map((account) => renderAccountCard(account)).join('')
-      : '<div class="empty-state">No customer accounts yet.</div>';
-    $('collector-list').innerHTML = data.collectors.length
-      ? data.collectors.map((account) => renderAccountCard(account)).join('')
-      : '<div class="empty-state">No collectors yet. Create one above.</div>';
+    renderAgentAccountList(data.subscribers, 'customers');
+    renderAgentAccountList(data.collectors, 'collectors');
     setAgentAccountTab(activeAccountTab);
 
     const transactionsById = new Map(data.transactions.map((entry) => [entry.id, entry]));
@@ -420,69 +525,6 @@
       });
     });
 
-    document.querySelectorAll('.account-edit-form').forEach((form) => {
-      form.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        const fields = new FormData(form);
-        const account = {
-          name: fields.get('name'),
-          code: fields.get('code'),
-          phoneNumber: fields.get('phoneNumber'),
-          active: fields.get('active') === 'on'
-        };
-        if (form.dataset.role === 'subscriber') {
-          account.investmentType = fields.get('investmentType');
-        }
-        if (fields.get('pin')) account.pin = fields.get('pin');
-        try {
-          await api(`/api/admin/accounts/${encodeURIComponent(form.dataset.accountId)}`, {
-            method: 'PATCH',
-            body: JSON.stringify(account)
-          });
-          await loadAgentDashboard();
-        } catch (error) {
-          showMessage('agent-error', error.message);
-        }
-      });
-    });
-
-    document.querySelectorAll('[data-action="change-role"]').forEach((button) => {
-      button.addEventListener('click', async () => {
-        const targetRole = button.dataset.role === 'subscriber' ? 'collector' : 'subscriber';
-        const body = { role: targetRole };
-        if (targetRole === 'subscriber') {
-          const investmentType = window.prompt('Investment type for this customer:', 'Savings plan');
-          if (investmentType === null) return;
-          body.investmentType = investmentType;
-        }
-        if (!window.confirm(`Change this account to ${targetRole === 'subscriber' ? 'customer' : targetRole}? Existing ledger history will be kept.`)) return;
-        try {
-          await api(`/api/admin/accounts/${encodeURIComponent(button.dataset.accountId)}/role`, {
-            method: 'PATCH',
-            body: JSON.stringify(body)
-          });
-          await loadAgentDashboard();
-        } catch (error) {
-          showMessage('agent-error', error.message);
-        }
-      });
-    });
-
-    document.querySelectorAll('[data-action="remove-account"]').forEach((button) => {
-      button.addEventListener('click', async () => {
-        if (!window.confirm('Deactivate this account? Ledger history will be preserved.')) return;
-        try {
-          await api(`/api/admin/accounts/${encodeURIComponent(button.dataset.accountId)}`, {
-            method: 'DELETE',
-            body: '{}'
-          });
-          await loadAgentDashboard();
-        } catch (error) {
-          showMessage('agent-error', error.message);
-        }
-      });
-    });
-
     document.querySelectorAll('[data-action="edit-entry"]').forEach((button) => {
       button.addEventListener('click', () => openEntryEditor(button.dataset.entryId));
     });
@@ -508,7 +550,7 @@
     $('edit-entry-id').value = entry.id;
     $('edit-entry-subscriber').value = entry.subscriberId;
     $('edit-entry-amount').value = (entry.amountCents / 100).toFixed(2);
-    $('edit-entry-date').value = entry.date;
+    setInstallmentPeriodField('edit-entry-date', entry.installmentFrequency, entry.date);
     $('edit-entry-status').value = entry.status;
     $('edit-entry-note').value = entry.note || '';
     $('edit-entry-reference').value = entry.paymentReference || '';
@@ -521,7 +563,8 @@
     const version = ++collectorDashboardVersion;
     clearMessage('collector-error');
     if (!date) {
-      $('collector-subscribers').replaceChildren();
+      $('collector-daily-customers').replaceChildren();
+      $('collector-monthly-customers').replaceChildren();
       $('collector-entries').replaceChildren();
       $('collector-post-day').hidden = true;
       $('collector-day-total').hidden = true;
@@ -542,11 +585,14 @@
     return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
   }
 
-  function collectionFields(date, entry) {
+  function collectionFields(date, customer, entry) {
+    const frequency = entry ? entry.installmentFrequency : customer?.installmentFrequency;
+    const monthly = frequency === 'monthly';
     return `
+      ${monthly ? '<p data-monthly-balance aria-live="polite"></p>' : `<p class="subtle"><strong>Daily installment</strong>${customer?.dailyInstallmentCents == null ? '' : ` · ${formatAmount(customer.dailyInstallmentCents)} reference`}</p>`}
       <div class="collector-entry-fields">
         <label class="field"><span>Amount collected</span><input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" value="${entry ? (entry.amountCents / 100).toFixed(2) : ''}" required></label>
-        <label class="field"><span>Payment date</span><input name="entryDate" type="date" value="${escapeHtml(entry?.entryDate || date)}" max="${collectionToday()}" required></label>
+        <label class="field"><span>${monthly ? 'Paid-for month' : 'Paid-for date'}</span><input name="entryDate" type="${monthly ? 'month' : 'date'}" value="${escapeHtml(formatInstallmentPeriod(entry?.entryDate || date, frequency))}" max="${formatInstallmentPeriod(collectionToday(), frequency)}" required></label>
         <label class="field"><span>Payment mode</span><select name="paymentMode" required>
           <option value="">Choose payment mode</option>
           <option value="cash"${entry?.paymentMode === 'cash' ? ' selected' : ''}>Cash</option>
@@ -571,28 +617,15 @@
     $('collector-day-total').hidden = false;
     $('collector-post-day').hidden = posted || data.transactions.length === 0;
     $('collector-post-day').dataset.date = date;
-    $('collector-subscribers').innerHTML = data.subscribers.length
-      ? data.subscribers.map((customer) => {
-        const heading = `<span class="collector-subscriber-heading"><strong>${escapeHtml(customer.name)}</strong><small>Code ending ${escapeHtml(customer.code.slice(-2))}</small></span>`;
-        return posted
-          ? `<div class="collector-subscriber-row"><div class="collector-subscriber-summary">${heading}</div></div>`
-          : `<details class="collector-subscriber-row">
-              <summary class="collector-subscriber-summary">${heading}<span class="collector-row-action">Add payment +</span></summary>
-              <form class="collector-entry-form form" data-subscriber-id="${escapeHtml(customer.id)}">
-                ${collectionFields(date)}
-                <div class="upi-qr-wrap collector-payment-qr" aria-live="polite"></div>
-                <button class="button button-primary" type="submit">Add to draft</button>
-              </form>
-            </details>`;
-      }).join('')
-      : '<div class="empty-state">No active customers.</div>';
+    renderCollectorCustomers(data.subscribers.filter((customer) => customer.installmentFrequency !== 'monthly'), 'daily', date, posted);
+    renderCollectorCustomers(data.subscribers.filter((customer) => customer.installmentFrequency === 'monthly'), 'monthly', date, posted);
 
     $('collector-entries').innerHTML = data.transactions.length
       ? data.transactions.map((entry) => `
         <div>
           <article class="entry-card">
             <div class="entry-person"><strong>${escapeHtml(entry.subscriberName)}</strong><small>Code ending ${escapeHtml(entry.subscriberCode.slice(-2))}</small></div>
-            <div class="entry-meta">${escapeHtml(entry.entryDate)}<small>Payment mode ${formatPaymentMode(entry.paymentMode)}</small>${entry.note ? `<small>${escapeHtml(entry.note)}</small>` : ''}</div>
+            <div class="entry-meta">Paid for ${escapeHtml(formatInstallmentPeriod(entry.entryDate, entry.installmentFrequency))}<small>Payment mode ${formatPaymentMode(entry.paymentMode)}</small>${entry.note ? `<small>${escapeHtml(entry.note)}</small>` : ''}</div>
             <div class="entry-amount">${formatAmount(entry.amountCents)}</div>
             ${posted ? '' : `<div class="entry-status">
               <button class="button button-quiet" type="button" data-edit-collection="${entry._id}">Edit</button>
@@ -603,25 +636,74 @@
       `).join('')
       : '<div class="empty-state">No payments added for this collection day.</div>';
 
-    document.querySelectorAll('.collector-entry-form').forEach((form) => {
-      bindCollectionForm(form, date);
-      const customer = form.closest('details');
-      customer.addEventListener('toggle', () => {
-        if (customer.open) loadCollectorPaymentQr(form.querySelector('.collector-payment-qr'));
+    bindCollectorDraftActions(data, date);
+  }
+
+  function setCollectorCustomerTab(frequency) {
+    for (const type of ['daily', 'monthly']) {
+      const selected = type === frequency;
+      const tab = $(`collector-${type}-customers-tab`);
+      tab.classList.toggle('selected', selected);
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      $(`collector-${type}-customers`).hidden = !selected;
+    }
+  }
+
+  function renderCollectorCustomers(customers, frequency, date, posted) {
+    const panel = $(`collector-${frequency}-customers`);
+    panel.innerHTML = customers.length
+      ? customers.map((customer) => {
+        const heading = `<span class="collector-subscriber-heading"><strong>${escapeHtml(customer.name)}</strong><small>Code ending ${escapeHtml(customer.code.slice(-2))}</small></span>`;
+        return posted
+          ? `<div class="collector-subscriber-row"><div class="collector-subscriber-summary">${heading}</div></div>`
+          : `<div class="collector-subscriber-row">
+              <button type="button" class="collector-subscriber-summary" data-add-payment="${escapeHtml(customer.id)}" aria-haspopup="dialog">
+                ${heading}<span class="collector-row-action">Add payment +</span>
+              </button>
+            </div>`;
+      }).join('')
+      : `<div class="empty-state">No active ${frequency} installment customers.</div>`;
+
+    const customersById = new Map(customers.map((customer) => [customer.id, customer]));
+    panel.querySelectorAll('[data-add-payment]').forEach((button) => {
+      button.addEventListener('click', () => {
+        openCollectorPayment(customersById.get(button.dataset.addPayment), date);
       });
     });
+  }
+
+  function openCollectorPayment(customer, date) {
+    const dialog = $('collector-payment-dialog');
+    const container = $('collector-payment-form-container');
+    $('collector-payment-customer').textContent = `${customer.name} · Code ending ${customer.code.slice(-2)}`;
+    container.innerHTML = `<form class="collector-entry-form form" data-subscriber-id="${escapeHtml(customer.id)}">
+      ${collectionFields(date, customer)}
+      <p class="message success" data-collection-saved role="status" hidden>Payment added to draft.</p>
+      <div class="dialog-actions"><button class="button button-primary" type="submit">Add to draft</button></div>
+      <div class="upi-qr-wrap collector-payment-qr" aria-live="polite"></div>
+    </form>`;
+    const form = container.querySelector('form');
+    const refreshBalance = bindCollectionForm(form, date);
+    dialog.showModal();
+    refreshBalance?.();
+    loadCollectorPaymentQr(form.querySelector('.collector-payment-qr'));
+  }
+
+  function bindCollectorDraftActions(data, date) {
     $('collector-entries').querySelectorAll('[data-edit-collection]').forEach((button) => {
       button.addEventListener('click', () => {
         const entry = data.transactions.find((row) => row._id === button.dataset.editCollection);
+        const customer = data.subscribers.find((item) => item.id === entry.subscriberId);
         const row = button.closest('article').parentElement;
         if (row.querySelector('form')) return;
         row.insertAdjacentHTML('beforeend', `<form class="collector-edit-form form" data-subscriber-id="${escapeHtml(entry.subscriberId)}">
-          ${collectionFields(date, entry)}
+          ${collectionFields(date, customer, entry)}
           <div><button class="button button-primary" type="submit">Save changes</button>
           <button class="button button-quiet" type="button">Cancel</button></div>
         </form>`);
         const form = row.querySelector('form');
-        bindCollectionForm(form, date, entry._id);
+        bindCollectionForm(form, date, entry._id)?.();
         form.querySelector('button[type="button"]').addEventListener('click', () => form.remove());
       });
     });
@@ -652,19 +734,53 @@
 
   function bindCollectionForm(form, date, entryId) {
     let id = entryId;
-    form.addEventListener('submit', (event) => {
+    const balance = form.querySelector('[data-monthly-balance]');
+    const period = form.elements.namedItem('entryDate');
+    const saved = form.querySelector('[data-collection-saved]');
+    form.addEventListener('submit', async (event) => {
       event.preventDefault();
+      if (savingCollection) return;
+      if (saved) saved.hidden = true;
       id ||= Array.from(window.crypto.getRandomValues(new Uint8Array(12)), (byte) =>
         byte.toString(16).padStart(2, '0')).join('');
       const fields = Object.fromEntries(new FormData(form));
-      changeCollection(form.querySelector('button[type="submit"]'), date, `/entries/${id}`, {
+      const success = await changeCollection(form.querySelector('button[type="submit"]'), date, `/entries/${id}`, {
         method: 'PUT',
         body: JSON.stringify({ ...fields, subscriberId: form.dataset.subscriberId, edit: Boolean(entryId) })
-      }, entryId ? undefined : form.dataset.subscriberId);
+      });
+      if (success && saved && form.isConnected && $('collector-payment-dialog').open) {
+        id = undefined;
+        form.reset();
+        if (balance) {
+          period.value = fields.entryDate;
+          refreshBalance();
+        }
+        saved.hidden = false;
+      }
     });
+    if (!balance) return;
+    let version = 0;
+    async function refreshBalance() {
+      const requestVersion = ++version;
+      const month = period.value;
+      balance.textContent = '';
+      if (!month || !period.checkValidity()) return;
+      balance.textContent = 'Loading…';
+      try {
+        const data = await api(`/api/collector/customers/${encodeURIComponent(form.dataset.subscriberId)}/monthly-balance?month=${encodeURIComponent(month)}`);
+        if (requestVersion !== version) return;
+        const total = data.referenceCents == null ? '—' : formatAmount(data.referenceCents);
+        const collected = formatAmount(data.postedCents + data.draftCents);
+        balance.textContent = `Collected / Total: ${collected} / ${total}`;
+      } catch (error) {
+        if (requestVersion === version) balance.textContent = error.message;
+      }
+    }
+    period.addEventListener('change', refreshBalance);
+    return refreshBalance;
   }
 
-  async function changeCollection(button, date, path, options, reopenCustomerId) {
+  async function changeCollection(button, date, path, options) {
     if (savingCollection) return;
     savingCollection = true;
     button.disabled = true;
@@ -674,11 +790,7 @@
     try {
       await api(collectionDayUrl(date) + path, options);
       if ($('collector-day-date').value === date) await loadCollectorDashboard();
-      if (reopenCustomerId && $('collector-day-date').value === date) {
-        const form = Array.from(document.querySelectorAll('.collector-entry-form'))
-          .find((item) => item.dataset.subscriberId === reopenCustomerId);
-        if (form) form.closest('details').open = true;
-      }
+      return true;
     } catch (error) {
       if (formError && !/sign in|session expired|inactive/i.test(error.message)) {
         formError.textContent = error.message;
@@ -769,32 +881,33 @@
   function renderHistory(role, entries = historyEntries[role]) {
     const prefix = `${role}-history`;
     historyEntries[role] = entries;
-    let filteredEntries = entries;
+    const frequency = $(`${prefix}-frequency`).value;
+    let filteredEntries = filterInstallmentHistory(entries, frequency);
     if (role === 'agent') {
       const search = $('agent-history-search').value.trim().toLocaleLowerCase();
       const minimum = parseFilterAmount($('agent-history-amount-min').value);
       const maximum = parseFilterAmount($('agent-history-amount-max').value);
-      filteredEntries = entries.filter((entry) =>
+      filteredEntries = filteredEntries.filter((entry) =>
         (!search || `${entry.subscriberName} ${entry.subscriberCode}`.toLocaleLowerCase().includes(search)) &&
         (minimum == null || entry.amountCents >= minimum) &&
         (maximum == null || entry.amountCents <= maximum)
       );
     }
-    const hasSearchFilters = role === 'agent' && (
+    const hasSearchFilters = frequency || (role === 'agent' && (
       $('agent-history-search').value.trim() ||
       $('agent-history-amount-min').value ||
       $('agent-history-amount-max').value
-    );
+    ));
     $(`${prefix}-count`).textContent = hasSearchFilters
       ? `${filteredEntries.length} of ${entries.length} records`
       : `${entries.length} ${entries.length === 1 ? 'record' : 'records'}`;
     const results = $(`${prefix}-entries`);
-    if (!filteredEntries.length) {
-      results.innerHTML = '<div class="empty-state">No collection records match the selected filters.</div>';
-      return;
-    }
+    results.innerHTML = renderCustomerHistory(filteredEntries, results, role) ||
+      '<div class="empty-state">No collection records match the selected filters.</div>';
+  }
 
-    results.innerHTML = renderCustomerHistory(filteredEntries, results, role);
+  function filterInstallmentHistory(entries, frequency) {
+    return frequency ? entries.filter((entry) => (entry.installmentFrequency || 'daily') === frequency) : entries;
   }
 
   function renderCustomerHistory(entries, results, role) {
@@ -809,7 +922,8 @@
       if (!customers.has(key)) customers.set(key, []);
       customers.get(key).push(entry);
     }
-    return Array.from(customers, ([id, installments]) => {
+    const page = paginate(`${role}-history`, [...customers], () => renderHistory(role));
+    return page.map(([id, installments]) => {
       const customer = installments[0];
       const count = installments.length;
       const paidOn = customer.collectionDay ? `Paid on ${customer.collectionDay}` : `Paid for ${customer.date}`;
@@ -846,9 +960,10 @@
       entry.paymentReference ? `UPI ref: ${entry.paymentReference}` : ''
     ].filter(Boolean).join(' · ');
     const sourceDetails = `${source}${entry.archived ? ' · Archived' : ''}`;
+    const period = escapeHtml(formatInstallmentPeriod(entry.date, entry.installmentFrequency));
     const dates = role === 'agent'
-      ? `<span>Collection date ${escapeHtml(entry.collectionDay || 'Unavailable')}</span><small>Paid-for date ${escapeHtml(entry.date)}</small>`
-      : `Paid for ${escapeHtml(entry.date)}`;
+      ? `<span>Collection date ${escapeHtml(entry.collectionDay || 'Unavailable')}</span><small>Paid for ${period}</small>`
+      : `Paid for ${period}`;
     return `<article class="entry-card history-entry-card">
       <div class="entry-person"><strong>${escapeHtml(entry.subscriberName)}</strong><small>${historyAccountCode(entry, role)} · ${escapeHtml(sourceDetails)}</small></div>
       <div class="entry-meta">${dates}<small>Payment mode ${formatPaymentMode(entry.paymentMode)}</small>${details ? `<small>${escapeHtml(details)}</small>` : ''}</div>
@@ -896,6 +1011,7 @@
 
   function renderSubscriberLedger(data) {
     const subscriber = data.subscriber;
+    setInstallmentPeriodField('payment-report-date', subscriber.installmentFrequency);
     $('account-label').textContent = subscriber.code;
     $('subscriber-greeting').textContent = `Hello, ${subscriber.name}`;
     $('subscriber-balance').textContent = formatAmount(data.balanceCents);
@@ -904,10 +1020,12 @@
     $('subscriber-code-display').textContent = `Account ${subscriber.code}`;
 
     const mode = $('subscriber-mode-filter').value;
-    const entries = mode ? data.entries.filter((entry) => (entry.paymentMode || 'unspecified') === mode) : data.entries;
+    const frequency = $('subscriber-history-frequency').value;
+    const matchingEntries = filterInstallmentHistory(data.entries, frequency);
+    const entries = mode ? matchingEntries.filter((entry) => (entry.paymentMode || 'unspecified') === mode) : matchingEntries;
     const groupsByDate = new Map();
     for (const entry of entries) {
-      const date = entry.collectionDay || entry.date;
+      const date = entry.collectionDay || formatInstallmentPeriod(entry.date, entry.installmentFrequency);
       const label = entry.collectionDay ? 'Collected on' : 'Paid for';
       const key = `${label} ${date}`;
       if (!groupsByDate.has(key)) groupsByDate.set(key, { date, label, entries: [], totalCents: 0 });
@@ -925,15 +1043,9 @@
       if (sort === 'amount-asc') return left.totalCents - right.totalCents || right.date.localeCompare(left.date);
       return right.date.localeCompare(left.date);
     });
-    const pageCount = Math.max(1, Math.ceil(groups.length / subscriberGroupsPerPage));
-    subscriberPage = Math.min(Math.max(1, subscriberPage), pageCount);
-    const start = (subscriberPage - 1) * subscriberGroupsPerPage;
-    $('subscriber-pagination').hidden = pageCount === 1;
-    $('subscriber-page-previous').disabled = subscriberPage === 1;
-    $('subscriber-page-next').disabled = subscriberPage === pageCount;
-    $('subscriber-page-status').textContent = `Page ${subscriberPage} of ${pageCount}`;
-    $('subscriber-entries').innerHTML = groups.length
-      ? groups.slice(start, start + subscriberGroupsPerPage).map((group) => {
+    const page = paginate('subscriber', groups, () => renderSubscriberLedger(data));
+    $('subscriber-entries').innerHTML = page.length
+      ? page.map((group) => {
         const installments = group.entries.map(renderSubscriberInstallment).join('');
         return `<article class="collector-day-card">
           <header class="collector-day-heading"><strong>${group.label} ${escapeHtml(group.date)}</strong>
@@ -948,7 +1060,7 @@
     const details = [entry.note, entry.paymentReference ? `UPI ref: ${entry.paymentReference}` : '']
       .filter(Boolean).join(' · ');
     return `<article class="entry-card subscriber-entry-card">
-      <div class="entry-person"><strong>Paid for ${escapeHtml(entry.date)}</strong>
+      <div class="entry-person"><strong>Paid for ${escapeHtml(formatInstallmentPeriod(entry.date, entry.installmentFrequency))}</strong>
         <small>Paid to ${escapeHtml(entry.collectorName || (entry.source === 'upi' ? 'Agent via UPI' : entry.source === 'agent' ? 'Agent' : 'Unavailable'))}</small>
         <small>Collected on ${escapeHtml(entry.collectionDay || 'Unavailable')}</small>
         <small>Payment mode ${formatPaymentMode(entry.paymentMode)}</small>
@@ -1037,6 +1149,8 @@
           code: $('new-code').value,
           phoneNumber: $('new-phone').value,
           investmentType: $('new-investment').value,
+          dailyInstallmentAmount: $('new-daily-installment').value,
+          installmentFrequency: $('new-installment-frequency').value,
           pin: $('new-pin').value
         })
       });
@@ -1081,6 +1195,10 @@
     }
   });
 
+  $('entry-subscriber').addEventListener('change', () => {
+    const customer = agentData?.subscribers.find((account) => account.id === $('entry-subscriber').value);
+    setInstallmentPeriodField('entry-date', customer?.installmentFrequency);
+  });
   $('entry-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     clearMessage('entry-message');
@@ -1101,7 +1219,7 @@
         })
       });
       form.reset();
-      $('entry-date').value = localDateValue();
+      setInstallmentPeriodField('entry-date', 'daily', localDateValue());
       $('entry-dialog').close();
       clearMessage('entry-message');
       showMessage('agent-action-message', 'Contribution saved to the ledger.', 'success');
@@ -1148,6 +1266,7 @@
   $('collector-history-tab').addEventListener('click', () => setWorkspaceTab('collector', 'history'));
   $('agent-collector-list-filter').addEventListener('submit', (event) => {
     event.preventDefault();
+    listPages.delete('agent-collector-history');
     loadAgentCollectorLists();
   });
   [
@@ -1158,7 +1277,10 @@
     $(buttonId).addEventListener('click', () => {
       clearMessage('agent-action-message');
       clearMessage(messageId);
-      if (dialogId === 'entry-dialog') $('entry-date').value = localDateValue();
+      if (dialogId === 'entry-dialog') {
+        const customer = agentData?.subscribers.find((account) => account.id === $('entry-subscriber').value);
+        setInstallmentPeriodField('entry-date', customer?.installmentFrequency, localDateValue());
+      }
       $(dialogId).showModal();
     });
   });
@@ -1167,10 +1289,21 @@
       $(button.dataset.closeDialog).close();
     });
   });
+  $('collector-payment-dialog').addEventListener('close', () => {
+    const container = $('collector-payment-form-container');
+    const customerId = container.querySelector('form')?.dataset.subscriberId;
+    container.replaceChildren();
+    if (currentRole === 'collector') {
+      const trigger = Array.from($('collector-view').querySelectorAll('[data-add-payment]'))
+        .find((button) => button.dataset.addPayment === customerId);
+      trigger?.focus();
+    }
+  });
   ['agent', 'collector'].forEach((role) => {
     const prefix = `${role}-history`;
     $(`${prefix}-filter`).addEventListener('submit', (event) => {
       event.preventDefault();
+      listPages.delete(prefix);
       loadHistory(role);
     });
     $(`${prefix}-period`).addEventListener('change', () => {
@@ -1179,11 +1312,31 @@
       $(`${prefix}-from`).required = custom;
       $(`${prefix}-to`).required = custom;
     });
+    $(`${prefix}-frequency`).addEventListener('change', () => {
+      listPages.delete(prefix);
+      if (currentRole === role) renderHistory(role);
+    });
+  });
+  $('agent-collector-list-frequency').addEventListener('change', () => {
+    listPages.delete('agent-collector-history');
+    loadAgentCollectorLists();
   });
   $('refresh-agent').addEventListener('click', loadAgentDashboard);
   $('refresh-collector').addEventListener('click', loadCollectorDashboard);
+  for (const frequency of ['daily', 'monthly']) {
+    const tab = $(`collector-${frequency}-customers-tab`);
+    tab.addEventListener('click', () => setCollectorCustomerTab(frequency));
+    tab.addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 'daily' : event.key === 'End' ? 'monthly' : frequency === 'daily' ? 'monthly' : 'daily';
+      setCollectorCustomerTab(next);
+      $(`collector-${next}-customers-tab`).focus();
+    });
+  }
   $('collector-day-date').addEventListener('change', () => {
-    $('collector-subscribers').replaceChildren();
+    $('collector-daily-customers').replaceChildren();
+    $('collector-monthly-customers').replaceChildren();
     $('collector-entries').replaceChildren();
     $('collector-post-day').hidden = true;
     $('collector-day-total').hidden = true;
@@ -1198,24 +1351,18 @@
   });
   $('refresh-subscriber').addEventListener('click', loadSubscriberLedger);
 
-  ['subscriber-mode-filter', 'subscriber-sort']
+  ['subscriber-mode-filter', 'subscriber-history-frequency', 'subscriber-sort']
     .forEach((id) => $(id).addEventListener('input', () => {
-      subscriberPage = 1;
+      listPages.delete('subscriber');
       if (subscriberData) renderSubscriberLedger(subscriberData);
     }));
   $('clear-subscriber-filters').addEventListener('click', () => {
-    subscriberPage = 1;
+    listPages.delete('subscriber');
     $('subscriber-mode-filter').value = '';
+    $('subscriber-history-frequency').value = '';
     $('subscriber-sort').value = 'date-desc';
     if (subscriberData) renderSubscriberLedger(subscriberData);
   });
-  for (const [id, direction] of [['subscriber-page-previous', -1], ['subscriber-page-next', 1]]) {
-    $(id).addEventListener('click', () => {
-      if (!subscriberData) return;
-      subscriberPage += direction;
-      renderSubscriberLedger(subscriberData);
-    });
-  }
 
   $('save-upi-qr').addEventListener('click', async (event) => {
     const gallery = window.Capacitor?.Plugins?.QrGallery;
@@ -1248,7 +1395,7 @@
         })
       });
       event.currentTarget.reset();
-      $('payment-report-date').value = localDateValue();
+      $('payment-report-date').value = formatInstallmentPeriod(localDateValue(), subscriberData?.subscriber.installmentFrequency);
       showMessage('payment-report-message', 'Online payment recorded.', 'success');
       await loadSubscriberLedger();
     } catch (error) {

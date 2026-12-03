@@ -33,6 +33,8 @@ function createModels(connection) {
     name: { type: String, required: true },
     phoneNumber: { type: String, default: '', maxlength: 24 },
     investmentType: { type: String, default: '' },
+    dailyInstallmentCents: { type: Number, default: null },
+    installmentFrequency: { type: String, enum: ['daily', 'monthly'], default: 'daily' },
     collectionDraftRevision: { type: Number, select: false },
     pinSalt: { type: String, select: false },
     pinHash: { type: String, select: false },
@@ -49,6 +51,7 @@ function createModels(connection) {
     source: { type: String, enum: ['agent', 'collector', 'upi'], default: 'agent', required: true },
     entryDate: { type: String, required: true },
     collectionDay: String,
+    installmentFrequency: { type: String, enum: ['daily', 'monthly'] },
     amountCents: { type: Number, required: true, min: 1 },
     note: { type: String, default: '' },
     paymentReference: { type: String, default: '' },
@@ -64,6 +67,7 @@ function createModels(connection) {
   entrySchema.index({ reportedUpiReference: 1 }, { unique: true, sparse: true });
 
   const collectionRowSchema = new mongoose.Schema({
+    installmentFrequency: { type: String, enum: ['daily', 'monthly'] },
     paymentMode: { type: String, enum: PAYMENT_MODES },
     subscriberId: { type: mongoose.Schema.Types.ObjectId, required: true },
     subscriberName: { type: String, required: true },
@@ -187,6 +191,22 @@ function validDate(value) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+function parseDailyInstallment(value) {
+  return value == null || (typeof value === 'string' && !value.trim()) ? null : parseAmountToCents(value);
+}
+
+function parseInstallmentFrequency(value = 'daily') {
+  if (value !== 'daily' && value !== 'monthly') throw new HttpError(400, 'Choose a Daily or Monthly installment schedule.');
+  return value;
+}
+
+function paidForDate(value, frequency) {
+  const month = typeof value === 'string' && /^\d{4}-\d{2}$/.test(value);
+  const date = frequency === 'monthly' && month ? `${value}-01` : value;
+  if (!validDate(date)) throw new HttpError(400, frequency === 'monthly' ? 'Choose a valid paid-for month.' : 'Choose a valid paid-for date.');
+  return frequency === 'monthly' ? `${date.slice(0, 7)}-01` : date;
+}
+
 function parsePhoneNumber(value) {
   const phoneNumber = String(value == null ? '' : value).trim();
   const digitCount = (phoneNumber.match(/\d/g) || []).length;
@@ -205,6 +225,7 @@ function safeAccount(row) {
     code: row.code,
     name: row.name,
     investmentType: row.investmentType || '',
+    ...(row.role !== 'collector' ? { installmentFrequency: row.installmentFrequency || 'daily' } : {}),
     active: row.active !== false
   };
 }
@@ -212,7 +233,8 @@ function safeAccount(row) {
 function safeAgentAccount(row) {
   return {
     ...safeAccount(row),
-    phoneNumber: row.phoneNumber || ''
+    phoneNumber: row.phoneNumber || '',
+    ...(row.role === 'subscriber' ? { dailyInstallmentCents: row.dailyInstallmentCents ?? null } : {})
   };
 }
 
@@ -363,6 +385,7 @@ function createApp(options = {}) {
         id: String(row._id),
         subscriberId: String(row.subscriberId),
         entryDate: row.entryDate,
+        installmentFrequency: row.installmentFrequency || 'daily',
         collectionDay: row.collectionDay || null,
         amountCents: row.amountCents,
         note: row.note,
@@ -426,6 +449,7 @@ function createApp(options = {}) {
         collectorName: collector ? collector.name : '',
         archived: row.archived,
         date: row.entryDate,
+        installmentFrequency: row.installmentFrequency,
         collectionDay: row.collectionDay,
         amountCents: row.amountCents,
         note: row.note,
@@ -549,6 +573,7 @@ function createApp(options = {}) {
       entries: entries.map((entry) => ({
         id: entry.id,
         date: entry.entryDate,
+        installmentFrequency: entry.installmentFrequency,
         collectionDay: entry.collectionDay,
         collectorName: collectorNames.get(entry.collectorId) || '',
         source: entry.source,
@@ -590,10 +615,11 @@ function createApp(options = {}) {
     }
     const body = request.body || {};
     const requestId = String(body.requestId || '');
-    const date = body.date;
+    const account = await models.Subscriber.findById(request.auth.accountId).select('installmentFrequency').lean();
+    const installmentFrequency = account?.installmentFrequency || 'daily';
+    const date = paidForDate(body.date, installmentFrequency);
     const paymentReference = String(body.paymentReference || '').trim();
     if (!/^[A-Za-z0-9-]{12,64}$/.test(requestId)) throw new HttpError(400, 'Refresh the page and try again.');
-    if (!validDate(date)) throw new HttpError(400, 'Choose a valid payment date.');
     if (!/^[A-Za-z0-9/-]{6,80}$/.test(paymentReference)) {
       throw new HttpError(400, 'Enter the UPI transaction reference shown by your payment app.');
     }
@@ -620,6 +646,7 @@ function createApp(options = {}) {
         requestId,
         subscriberId: request.auth.accountId,
         source: 'upi',
+        installmentFrequency,
         paymentMode: 'online',
         reportedUpiReference: paymentReference.toUpperCase(),
         entryDate: date,
@@ -652,7 +679,7 @@ function createApp(options = {}) {
     const [collector, subscribers, day] = await Promise.all([
       models.Subscriber.findById(request.auth.accountId).select('name').lean(),
       models.Subscriber.find({ role: 'subscriber', active: true })
-        .select('name code').sort({ name: 1 }).lean(),
+        .select('name code installmentFrequency dailyInstallmentCents').sort({ name: 1 }).lean(),
       models.CollectionDay.findOne({ collectorId: request.auth.accountId, date }).lean()
     ]);
     response.json({
@@ -661,7 +688,9 @@ function createApp(options = {}) {
       subscribers: subscribers.map((subscriber) => ({
         id: String(subscriber._id),
         name: subscriber.name,
-        code: subscriber.code.slice(-2)
+        code: subscriber.code.slice(-2),
+        ...(subscriber.installmentFrequency === 'monthly' ? { installmentFrequency: 'monthly' } : {}),
+        ...(subscriber.dailyInstallmentCents != null ? { dailyInstallmentCents: subscriber.dailyInstallmentCents } : {})
       })),
       postedAt: day?.postedAt || null,
       transactions: (day?.entries || []).map((entry) => ({
@@ -679,6 +708,39 @@ function createApp(options = {}) {
     response.json({ entries: entries.map((entry) => ({ ...entry, subscriberCode: entry.subscriberCode.slice(-2) })) });
   }));
 
+  app.get('/api/collector/customers/:id/monthly-balance', requireAuth, requireCollector, asyncRoute(async (request, response) => {
+    if (!mongoose.isValidObjectId(request.params.id)) throw new HttpError(404, 'Customer was not found.');
+    const entryDate = paidForDate(request.query.month, 'monthly');
+    const subscriberId = new mongoose.Types.ObjectId(request.params.id);
+    const payment = { subscriberId, entryDate, installmentFrequency: 'monthly' };
+    const balance = await models.CollectionDay.db.transaction(async (session) => {
+      const customer = await models.Subscriber.findOne({ _id: subscriberId, role: 'subscriber', active: true })
+        .select('installmentFrequency dailyInstallmentCents').session(session).lean();
+      if (!customer) throw new HttpError(404, 'Customer was not found.');
+
+      const [posted] = await models.LedgerEntry.aggregate([
+        { $match: { ...payment, deletedAt: null } },
+        { $match: { $expr: { $in: [{ $arrayElemAt: ['$statusHistory.status', -1] }, ['Collected', 'Submitted']] } } },
+        { $group: { _id: null, totalCents: { $sum: '$amountCents' } } }
+      ]).session(session);
+      const [draft] = await models.CollectionDay.aggregate([
+        { $match: { postedAt: null, entries: { $elemMatch: payment } } },
+        { $unwind: '$entries' },
+        { $match: { 'entries.subscriberId': subscriberId, 'entries.entryDate': entryDate, 'entries.installmentFrequency': 'monthly' } },
+        { $group: { _id: null, totalCents: { $sum: '$entries.amountCents' } } }
+      ]).session(session);
+
+      const referenceCents = customer.installmentFrequency === 'monthly' ? customer.dailyInstallmentCents ?? null : null;
+      const postedCents = posted?.totalCents || 0;
+      const draftCents = draft?.totalCents || 0;
+      return {
+        referenceCents, postedCents, draftCents,
+        remainingCents: referenceCents == null ? null : Math.max(0, referenceCents - postedCents - draftCents)
+      };
+    }, { readConcern: { level: 'snapshot' } });
+    response.json(balance);
+  }));
+
   function collectionDayFilter(request) {
     const date = request.params.date;
     if (!validDate(date)) throw new HttpError(400, 'Choose a valid collection date.');
@@ -691,10 +753,10 @@ function createApp(options = {}) {
     const today = collectionCalendar.format(new Date());
     const { subscriberId, entryDate, amount, edit, paymentMode } = request.body || {};
     const note = String(request.body?.note || '').trim();
-    if (!mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(subscriberId) || !validDate(entryDate)) {
-      throw new HttpError(400, 'Choose a customer and a valid payment date.');
+    if (!mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(subscriberId)) {
+      throw new HttpError(400, 'Choose a valid customer.');
     }
-    if (day.date > today || entryDate > today) {
+    if (day.date > today || (typeof entryDate === 'string' && /^\d{4}-\d{2}/.test(entryDate) && entryDate.slice(0, 7) > today.slice(0, 7))) {
       throw new HttpError(400, 'Collection and payment dates cannot be in the future.');
     }
     if (note.length > 200) throw new HttpError(400, 'Note must be 200 characters or fewer.');
@@ -721,26 +783,32 @@ function createApp(options = {}) {
       const customer = await models.Subscriber.findOneAndUpdate(
         { _id: subscriberId, active: true, role: 'subscriber' },
         { $inc: { collectionDraftRevision: 1 } },
-        { session, projection: 'name code' }
+        { session, projection: 'name code installmentFrequency' }
       ).lean();
       if (!customer) throw new HttpError(400, 'Choose an active customer.');
 
-      const payment = { subscriberId, entryDate };
-      const duplicateDraft = await models.CollectionDay.exists({
-        postedAt: null,
-        $or: [
-          { _id: { $ne: draft._id }, entries: { $elemMatch: payment } },
-          { _id: draft._id, entries: { $elemMatch: { ...payment, _id: { $ne: id } } } }
-        ]
-      }).session(session);
-      const duplicatePosted = await models.LedgerEntry.exists({
-        ...payment, source: 'collector', deletedAt: null
-      }).session(session);
-      if (duplicateDraft || duplicatePosted) {
-        throw new HttpError(409, 'A payment for this customer and paid-for date is already drafted or posted.');
+      const installmentFrequency = existing && String(existing.subscriberId) === subscriberId
+        ? existing.installmentFrequency || 'daily' : customer.installmentFrequency || 'daily';
+      const date = paidForDate(entryDate, installmentFrequency);
+      if (date > today) throw new HttpError(400, 'Collection and payment dates cannot be in the future.');
+      const payment = { subscriberId, entryDate: date };
+      if (installmentFrequency === 'daily') {
+        const duplicateDraft = await models.CollectionDay.exists({
+          postedAt: null,
+          $or: [
+            { _id: { $ne: draft._id }, entries: { $elemMatch: payment } },
+            { _id: draft._id, entries: { $elemMatch: { ...payment, _id: { $ne: id } } } }
+          ]
+        }).session(session);
+        const duplicatePosted = await models.LedgerEntry.exists({
+          ...payment, source: 'collector', deletedAt: null
+        }).session(session);
+        if (duplicateDraft || duplicatePosted) {
+          throw new HttpError(409, 'A payment for this customer and paid-for date is already drafted or posted.');
+        }
       }
 
-      const row = { ...payment, subscriberName: customer.name, subscriberCode: customer.code, amountCents, note };
+      const row = { ...payment, installmentFrequency, subscriberName: customer.name, subscriberCode: customer.code, amountCents, note };
       if (paymentMode !== undefined) row.paymentMode = paymentMode;
       if (existing) existing.set(row);
       else draft.entries.push({ _id: id, ...row });
@@ -785,8 +853,9 @@ function createApp(options = {}) {
         collectorId: day.collectorId,
         source: 'collector',
         collectionDay: day.date,
-        collectionKey: `${entry.subscriberId}:${entry.entryDate}`,
+        ...(entry.installmentFrequency !== 'monthly' ? { collectionKey: `${entry.subscriberId}:${entry.entryDate}` } : {}),
         entryDate: entry.entryDate,
+        installmentFrequency: entry.installmentFrequency,
         amountCents: entry.amountCents,
         paymentMode: entry.paymentMode,
         note: entry.note,
@@ -806,6 +875,7 @@ function createApp(options = {}) {
   app.get('/api/admin/posted-collections', requireAuth, requireAgent, asyncRoute(async (request, response) => {
     const date = String(request.query.date || '');
     const search = String(request.query.collector || '').trim().toLowerCase();
+    const frequency = request.query.frequency ? parseInstallmentFrequency(request.query.frequency) : null;
     if (!validDate(date)) throw new HttpError(400, 'Choose a valid collection date.');
     const [days, legacyEntries] = await Promise.all([
       models.CollectionDay.find({ date, postedAt: { $ne: null } }).sort({ postedAt: 1 }).lean(),
@@ -827,23 +897,26 @@ function createApp(options = {}) {
         subscriberName: customer?.name || 'Customer',
         subscriberCode: customer?.code || '',
         entryDate: entry.entryDate,
+        installmentFrequency: entry.installmentFrequency,
         amountCents: entry.amountCents,
         paymentMode: entry.paymentMode,
         note: entry.note
       });
     }
-    const collections = [...days, ...legacyDays.values()].map((day) => {
+    const collections = [...days, ...legacyDays.values()].flatMap((day) => {
+      const entries = frequency ? day.entries.filter((entry) => (entry.installmentFrequency || 'daily') === frequency) : day.entries;
+      if (!entries.length) return [];
       const collectorId = String(day.collectorId);
       const collector = accountById.get(collectorId);
-      return {
+      return [{
         collectorId,
         name: collector?.name || 'Collector',
         code: collector?.code || '',
         legacy: Boolean(day.legacy),
         postedAt: day.postedAt,
-        totalCents: day.entries.reduce((total, row) => total + row.amountCents, 0),
-        entries: day.entries
-      };
+        totalCents: entries.reduce((total, row) => total + row.amountCents, 0),
+        entries
+      }];
     });
     response.json({
       totalCents: collections.reduce((total, collection) => total + collection.totalCents, 0),
@@ -870,6 +943,7 @@ function createApp(options = {}) {
         subscriberName: subscriber ? subscriber.name : 'Unknown subscriber',
         subscriberCode: subscriber ? subscriber.code : '',
         date: entry.entryDate,
+        installmentFrequency: entry.installmentFrequency,
         amountCents: entry.amountCents,
         note: entry.note,
         paymentReference: entry.paymentReference,
@@ -925,6 +999,7 @@ function createApp(options = {}) {
     const investmentType = String(body.investmentType || '').trim();
     const pin = String(body.pin || '');
     const phoneNumber = parsePhoneNumber(body.phoneNumber);
+    const dailyInstallmentCents = parseDailyInstallment(body.dailyInstallmentAmount);
     if (!name || name.length > 100) throw new HttpError(400, 'Name is required (100 characters maximum).');
     if (!/^[0-9]{4,24}$/.test(code)) throw new HttpError(400, 'Account code must contain 4-24 digits.');
     if (!investmentType || investmentType.length > 80) throw new HttpError(400, 'Investment type is required (80 characters maximum).');
@@ -939,6 +1014,8 @@ function createApp(options = {}) {
       name,
       phoneNumber,
       investmentType,
+      dailyInstallmentCents,
+      installmentFrequency: parseInstallmentFrequency(body.installmentFrequency),
       pinSalt: salt,
       pinHash: hashPin(pin, salt),
       active: true,
@@ -1006,6 +1083,12 @@ function createApp(options = {}) {
       }
       account.investmentType = investmentType;
     }
+    if (account.role === 'subscriber' && body.dailyInstallmentAmount !== undefined) {
+      account.dailyInstallmentCents = parseDailyInstallment(body.dailyInstallmentAmount);
+    }
+    if (account.role === 'subscriber' && body.installmentFrequency !== undefined) {
+      account.installmentFrequency = parseInstallmentFrequency(body.installmentFrequency);
+    }
     if (body.pin !== undefined && String(body.pin || '')) {
       const pin = String(body.pin);
       if (!/^\d{6,12}$/.test(pin)) throw new HttpError(400, 'PIN must contain 6-12 digits.');
@@ -1041,6 +1124,8 @@ function createApp(options = {}) {
       account.investmentType = investmentType;
     } else {
       account.investmentType = '';
+      account.dailyInstallmentCents = null;
+      account.installmentFrequency = 'daily';
     }
     account.role = role;
     await account.save();
@@ -1064,20 +1149,20 @@ function createApp(options = {}) {
     const body = request.body || {};
     const subscriberId = String(body.subscriberId || '');
     const requestId = String(body.requestId || '');
-    const date = body.date;
     const note = String(body.note || '').trim();
     if (!/^[A-Za-z0-9-]{12,64}$/.test(requestId)) throw new HttpError(400, 'Refresh the page and try again.');
-    if (!validDate(date)) throw new HttpError(400, 'Choose a valid transaction date.');
     if (note.length > 200) throw new HttpError(400, 'Note must be 200 characters or fewer.');
     const amountCents = parseAmountToCents(body.amount);
     const status = String(body.status || '');
     if (status !== 'Collected' && status !== 'Submitted') {
       throw new HttpError(400, 'Choose Collected or Submitted as the status.');
     }
-    if (!mongoose.isValidObjectId(subscriberId) ||
-        !await models.Subscriber.exists({ _id: subscriberId, role: 'subscriber', active: true })) {
-      throw new HttpError(400, 'Choose an active customer.');
-    }
+    const customer = mongoose.isValidObjectId(subscriberId)
+      ? await models.Subscriber.findOne({ _id: subscriberId, role: 'subscriber', active: true }).select('installmentFrequency').lean()
+      : null;
+    if (!customer) throw new HttpError(400, 'Choose an active customer.');
+    const installmentFrequency = customer.installmentFrequency || 'daily';
+    const date = paidForDate(body.date, installmentFrequency);
 
     const existing = await models.LedgerEntry.findOne({ requestId }).select('_id').lean();
     if (existing) return response.json({ ok: true, id: String(existing._id) });
@@ -1088,6 +1173,7 @@ function createApp(options = {}) {
         requestId,
         subscriberId,
         source: 'agent',
+        installmentFrequency,
         entryDate: date,
         amountCents,
         note,
@@ -1108,7 +1194,7 @@ function createApp(options = {}) {
     const existingEntry = await models.LedgerEntry.findOne({
       _id: request.params.id,
       deletedAt: null
-    }).select('subscriberId collectorId source entryDate').lean();
+    }).select('subscriberId collectorId source entryDate installmentFrequency').lean();
     if (!existingEntry) throw new HttpError(404, 'Contribution was not found.');
     const body = request.body || {};
     const set = {};
@@ -1123,8 +1209,7 @@ function createApp(options = {}) {
     }
     if (body.amount !== undefined) set.amountCents = parseAmountToCents(body.amount);
     if (body.date !== undefined) {
-      if (!validDate(body.date)) throw new HttpError(400, 'Choose a valid transaction date.');
-      set.entryDate = body.date;
+      set.entryDate = paidForDate(body.date, existingEntry.installmentFrequency);
     }
     if (body.note !== undefined) {
       const note = String(body.note || '').trim();
@@ -1136,7 +1221,7 @@ function createApp(options = {}) {
       if (reference.length > 80) throw new HttpError(400, 'Payment reference must be 80 characters or fewer.');
       set.paymentReference = reference;
     }
-    if (existingEntry.source === 'collector' && existingEntry.collectorId &&
+    if (existingEntry.source === 'collector' && existingEntry.collectorId && existingEntry.installmentFrequency !== 'monthly' &&
         (set.subscriberId !== undefined || set.entryDate !== undefined)) {
       const subscriberId = String(set.subscriberId || existingEntry.subscriberId);
       const entryDate = String(set.entryDate || existingEntry.entryDate);
@@ -1154,6 +1239,9 @@ function createApp(options = {}) {
     }
     const update = {};
     if (Object.keys(set).length) update.$set = set;
+    if (existingEntry.installmentFrequency === 'monthly' && (set.subscriberId !== undefined || set.entryDate !== undefined)) {
+      update.$unset = { collectionKey: 1 };
+    }
     if (body.status !== undefined) {
       const status = String(body.status || '');
       if (!VALID_STATUSES.has(status)) throw new HttpError(400, 'Choose a valid status.');

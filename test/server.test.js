@@ -77,7 +77,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   assert.equal(secondCollectorCreated.response.status, 201);
   const secondCollectorId = secondCollectorCreated.body.collector.id;
 
-  async function createSubscriber(name, code, pin, phoneNumber = '') {
+  async function createSubscriber(name, code, pin, phoneNumber = '', dailyInstallmentAmount, installmentFrequency) {
     return request('/api/admin/subscribers', {
       method: 'POST',
       cookie: agentCookie,
@@ -86,7 +86,9 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
         code,
         pin,
         phoneNumber,
-        investmentType: 'Savings plan'
+        investmentType: 'Savings plan',
+        dailyInstallmentAmount,
+        installmentFrequency
       }
     });
   }
@@ -95,10 +97,11 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
     'Asha Subscriber',
     '001001',
     '123456',
-    '+91 98765 43210'
+    '+91 98765 43210',
+    '30.50'
   );
   const secondSubscriber = await createSubscriber('Ravi Subscriber', '2002', '234567');
-  const thirdSubscriber = await createSubscriber('Mina Subscriber', '3003', '345678');
+  const thirdSubscriber = await createSubscriber('Mina Subscriber', '3003', '345678', '', '100', 'monthly');
   assert.equal(firstSubscriber.response.status, 201);
   assert.equal(secondSubscriber.response.status, 201);
   assert.equal(thirdSubscriber.response.status, 201);
@@ -144,7 +147,9 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
     authorization: collectorAuth
   });
   assert.equal(collectorDashboard.response.status, 200);
-  assert.deepEqual(collectorDashboard.body.subscribers[0], { id: subscriberId, name: 'Asha Subscriber', code: '01' });
+  assert.deepEqual(collectorDashboard.body.subscribers[0], {
+    id: subscriberId, name: 'Asha Subscriber', code: '01', dailyInstallmentCents: 3050
+  });
   assert.deepEqual(
     collectorDashboard.body.subscribers.map((item) => item.id),
     [subscriberId, thirdSubscriberId, otherSubscriberId]
@@ -159,6 +164,17 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   });
   assert.equal(secondDashboard.response.status, 200);
   assert.deepEqual(secondDashboard.body.subscribers, collectorDashboard.body.subscribers);
+  assert.equal(collectorDashboard.body.subscribers.find((item) => item.id === thirdSubscriberId).installmentFrequency, 'monthly');
+  for (const [amount, expected, frequency] of [['42.75', 4275, 'daily'], ['', undefined, 'monthly']]) {
+    const updated = await request(`/api/admin/accounts/${thirdSubscriberId}`, {
+      method: 'PATCH', cookie: agentCookie, body: { dailyInstallmentAmount: amount, installmentFrequency: frequency }
+    });
+    assert.equal(updated.response.status, 200);
+    const dashboard = await request('/api/collector/dashboard?date=2026-12-01', { authorization: collectorAuth });
+    const customer = dashboard.body.subscribers.find((item) => item.id === thirdSubscriberId);
+    assert.equal(customer.dailyInstallmentCents, expected);
+    assert.equal(customer.installmentFrequency || 'daily', frequency);
+  }
   const removedAssignment = await request(`/api/admin/collectors/${collectorId}/assignments`, {
     method: 'POST', cookie: agentCookie, body: { subscriberIds: [subscriberId] }
   });
@@ -202,7 +218,7 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   const removableId = String(new mongoose.Types.ObjectId());
   const competingId = String(new mongoose.Types.ObjectId());
   const competingAuth = `Bearer ${secondCollectorLogin.body.sessionToken}`;
-  const removablePayment = { subscriberId: thirdSubscriberId, amount: '3.00', entryDate: '2026-12-01' };
+  const removablePayment = { subscriberId: otherSubscriberId, amount: '3.00', entryDate: '2026-12-01' };
   const [firstDraft, secondDraft] = await Promise.all([
     saveDraft(removableId, removablePayment),
     request(`${dayUrl}/entries/${competingId}`, { method: 'PUT', authorization: competingAuth, body: removablePayment })
@@ -229,33 +245,70 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   const secondCollectorEntryId = String(new mongoose.Types.ObjectId());
   assert.equal((await request(`${dayUrl}/entries/${secondCollectorEntryId}`, {
     method: 'PUT', authorization: secondCollectorAuth,
-    body: { subscriberId: thirdSubscriberId, amount: '9.50', entryDate: '2026-11-01' }
+    body: { subscriberId: thirdSubscriberId, amount: '9.50', entryDate: '2026-11' }
   })).response.status, 200);
+  const partialEntryId = String(new mongoose.Types.ObjectId());
+  assert.equal((await request(`${dayUrl}/entries/${partialEntryId}`, {
+    method: 'PUT', authorization: secondCollectorAuth,
+    body: { subscriberId: thirdSubscriberId, amount: '5.00', entryDate: '2026-11-20' }
+  })).response.status, 200);
+  const balanceUrl = `/api/collector/customers/${thirdSubscriberId}/monthly-balance`;
+  const monthlyBalance = (month) => request(`${balanceUrl}?month=${month}`, { authorization: collectorAuth });
+  assert.equal((await monthlyBalance('2026-11')).body.remainingCents, null);
+  assert.equal((await request(`/api/admin/accounts/${thirdSubscriberId}`, {
+    method: 'PATCH', cookie: agentCookie, body: { dailyInstallmentAmount: '20.00' }
+  })).response.status, 200);
+  assert.deepEqual((await monthlyBalance('2026-11')).body, {
+    referenceCents: 2000, postedCents: 0, draftCents: 1450, remainingCents: 550
+  });
+  assert.equal((await monthlyBalance('2026-12')).body.remainingCents, 2000);
   assert.equal((await request(`${dayUrl}/post`, {
     method: 'POST', authorization: secondCollectorAuth
   })).response.status, 200);
+  assert.deepEqual((await monthlyBalance('2026-11')).body, {
+    referenceCents: 2000, postedCents: 1450, draftCents: 0, remainingCents: 550
+  });
 
   const allCollectors = await request(agentHistoryUrl, { cookie: agentCookie });
-  assert.equal(allCollectors.body.totalCents, 5000);
+  assert.equal(allCollectors.body.totalCents, 5500);
   assert.equal(allCollectors.body.collections.length, 2);
+  const monthlyEntries = allCollectors.body.collections.find((item) => item.collectorId === secondCollectorId).entries;
+  assert.deepEqual(monthlyEntries.map((entry) => [entry.installmentFrequency, entry.entryDate, entry.amountCents]), [
+    ['monthly', '2026-11-01', 950], ['monthly', '2026-11-01', 500]
+  ]);
+  for (const [frequency, totalCents, id] of [['daily', 4050, collectorId], ['monthly', 1450, secondCollectorId]]) {
+    const filtered = await request(`${agentHistoryUrl}&frequency=${frequency}`, { cookie: agentCookie });
+    assert.equal(filtered.response.status, 200);
+    assert.equal(filtered.body.totalCents, totalCents);
+    assert.deepEqual(filtered.body.collections.map((item) => item.collectorId), [id]);
+    assert.ok(filtered.body.collections[0].entries.every((entry) => entry.installmentFrequency === frequency));
+  }
   const latestLedger = await request('/api/admin/dashboard', { cookie: agentCookie });
   assert.deepEqual(latestLedger.body.postedCollections.map((card) => ({
     name: card.collectorName, customers: card.customerCount, total: card.totalCents, entries: card.entryIds
   })), [
-    { name: 'Meena Collector', customers: 1, total: 950, entries: [secondCollectorEntryId] },
+    { name: 'Meena Collector', customers: 1, total: 1450, entries: [secondCollectorEntryId, partialEntryId] },
     { name: 'Kiran Collector', customers: 1, total: 4050, entries: [collectionId, secondId] }
   ]);
   for (const [search, expectedId] of [
     [' kIrAn ', collectorId], ['col-2002', secondCollectorId], [secondCollectorId, secondCollectorId]
   ]) {
     const filtered = await request(`${agentHistoryUrl}&collector=${encodeURIComponent(search)}`, { cookie: agentCookie });
-    assert.equal(filtered.body.totalCents, 5000);
+    assert.equal(filtered.body.totalCents, 5500);
     assert.deepEqual(filtered.body.collections.map((collection) => collection.collectorId), [expectedId]);
   }
   const noMatches = await request(`${agentHistoryUrl}&collector=unknown`, { cookie: agentCookie });
-  assert.deepEqual(noMatches.body, { totalCents: 5000, collections: [] });
+  assert.deepEqual(noMatches.body, { totalCents: 5500, collections: [] });
   const differentDay = await request('/api/admin/posted-collections?date=2026-12-02', { cookie: agentCookie });
   assert.deepEqual(differentDay.body, { totalCents: 0, collections: [] });
+  const laterPartialId = String(new mongoose.Types.ObjectId());
+  const laterPartialUrl = `/api/collector/days/2026-12-02/entries/${laterPartialId}`;
+  assert.equal((await request(laterPartialUrl, {
+    method: 'PUT', authorization: secondCollectorAuth,
+    body: { subscriberId: thirdSubscriberId, amount: '3.00', entryDate: '2026-11' }
+  })).response.status, 200);
+  assert.equal((await monthlyBalance('2026-11')).body.remainingCents, 250);
+  assert.equal((await request(laterPartialUrl, { method: 'DELETE', authorization: secondCollectorAuth })).response.status, 200);
 
   const sameDayDashboard = await request('/api/collector/dashboard?date=2026-12-01', {
     authorization: collectorAuth

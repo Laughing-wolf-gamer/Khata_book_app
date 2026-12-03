@@ -84,7 +84,7 @@
 
         <div class="workspace-tabs workspace-tabs-agent" role="tablist" aria-label="Agent workspace">
           <button id="agent-workspace-tab" class="role-tab selected" type="button" role="tab" aria-selected="true" aria-controls="agent-workspace-panel">Workspace</button>
-          <button id="agent-history-tab" class="role-tab" type="button" role="tab" aria-selected="false" aria-controls="agent-history-panel">History</button>
+          <button id="agent-history-tab" class="role-tab" type="button" role="tab" aria-selected="false" aria-controls="agent-history-panel">Customer History</button>
           <button id="agent-lists-tab" class="role-tab" type="button" role="tab" aria-selected="false" aria-controls="agent-collector-lists-panel">Collector history</button>
         </div>
         <div id="agent-workspace-panel" role="tabpanel" aria-labelledby="agent-workspace-tab">
@@ -115,9 +115,19 @@
           </div>
           <div id="agent-subscribers-panel" role="tabpanel" aria-labelledby="agent-subscribers-tab">
             <div id="subscriber-list" class="subscriber-list"></div>
+            <nav id="agent-customers-pagination" class="list-pagination" aria-label="Customer account pages" hidden>
+              <button class="button button-outline" type="button" data-page-step="-1">Previous</button>
+              <span data-page-status aria-live="polite"></span>
+              <button class="button button-outline" type="button" data-page-step="1">Next</button>
+            </nav>
           </div>
           <div id="agent-collectors-panel" role="tabpanel" aria-labelledby="agent-collectors-tab" hidden>
             <div id="collector-list" class="subscriber-list"></div>
+            <nav id="agent-collectors-pagination" class="list-pagination" aria-label="Collector account pages" hidden>
+              <button class="button button-outline" type="button" data-page-step="-1">Previous</button>
+              <span data-page-status aria-live="polite"></span>
+              <button class="button button-outline" type="button" data-page-step="1">Next</button>
+            </nav>
           </div>
         </section>
         </div>
@@ -131,6 +141,7 @@
               <option value="custom">Custom date range</option>
             </select></label>
             <label class="field"><span>Customer</span><input id="agent-history-search" type="search" maxlength="100" placeholder="Search name or account code"></label>
+            <label class="field"><span>Installment type</span><select id="agent-history-frequency"><option value="">All installments</option><option value="daily">Daily</option><option value="monthly">Monthly</option></select></label>
             <div class="history-amount-range">
               <label class="field"><span>Amount from</span><input id="agent-history-amount-min" type="number" min="0" max="9999999999.99" step="0.01" inputmode="decimal" placeholder="Any"></label>
               <label class="field"><span>Amount to</span><input id="agent-history-amount-max" type="number" min="0" max="9999999999.99" step="0.01" inputmode="decimal" placeholder="Any"></label>
@@ -143,6 +154,11 @@
           </form>
           <p id="agent-history-count" class="history-count subtle" aria-live="polite"></p>
           <div id="agent-history-entries" class="entry-list"></div>
+          <nav id="agent-history-pagination" class="list-pagination" aria-label="Agent history pages" hidden>
+            <button class="button button-outline" type="button" data-page-step="-1">Previous</button>
+            <span data-page-status aria-live="polite"></span>
+            <button class="button button-outline" type="button" data-page-step="1">Next</button>
+          </nav>
           <div id="agent-history-error" class="message error" role="alert" hidden></div>
         </section>
         <section id="agent-collector-lists-panel" class="panel section-panel history-panel" role="tabpanel" aria-labelledby="agent-lists-tab" hidden>
@@ -150,10 +166,16 @@
           <form id="agent-collector-list-filter" class="history-filter collector-list-filter">
             <label class="field"><span>Collection date</span><input id="agent-collector-list-date" type="date" required></label>
             <label class="field"><span>Collector</span><input id="agent-collector-list-search" type="search" placeholder="Name, code, or ID"></label>
+            <label class="field"><span>Installment type</span><select id="agent-collector-list-frequency"><option value="">All installments</option><option value="daily">Daily</option><option value="monthly">Monthly</option></select></label>
             <button class="button button-outline" type="submit">Apply filters</button>
           </form>
           <p id="agent-collector-lists-note" class="history-count subtle"></p>
           <div id="agent-collector-lists" class="collector-day-list"></div>
+          <nav id="agent-collector-history-pagination" class="list-pagination" aria-label="Posted collection pages" hidden>
+            <button class="button button-outline" type="button" data-page-step="-1">Previous</button>
+            <span data-page-status aria-live="polite"></span>
+            <button class="button button-outline" type="button" data-page-step="1">Next</button>
+          </nav>
           <div id="agent-collector-lists-error" class="message error" role="alert" hidden></div>
         </section>
         <p class="disclaimer">Customers can view their own ledger. Collectors can view the customer list. “Submitted” is an agent-verified record, not a Post Office statement.</p>
@@ -171,12 +193,17 @@
         </div>
         <div id="collector-workspace-panel" role="tabpanel" aria-labelledby="collector-workspace-tab">
         <section class="panel section-panel">
-          <div class="section-heading"><span class="section-number">01</span><div><h2>Customers</h2><p>Add each payment with its own payment date and amount.</p></div></div>
+          <div class="section-heading"><span class="section-number">01</span><div><h2>Customers</h2><p>Enter the amount paid and the day or month it covers.</p></div></div>
           <label class="field"><span>Collection day</span><input id="collector-day-date" type="date" required></label>
-          <div id="collector-subscribers" class="collector-subscriber-list"></div>
+          <div class="workspace-tabs" role="tablist" aria-label="Customer installment type">
+            <button id="collector-daily-customers-tab" class="role-tab selected" type="button" role="tab" aria-selected="true" aria-controls="collector-daily-customers">Daily installments</button>
+            <button id="collector-monthly-customers-tab" class="role-tab" type="button" role="tab" aria-selected="false" aria-controls="collector-monthly-customers" tabindex="-1">Monthly installments</button>
+          </div>
+          <div id="collector-daily-customers" class="collector-subscriber-list" role="tabpanel" aria-labelledby="collector-daily-customers-tab"></div>
+          <div id="collector-monthly-customers" class="collector-subscriber-list" role="tabpanel" aria-labelledby="collector-monthly-customers-tab" hidden></div>
         </section>
         <section class="panel section-panel">
-          <div class="section-heading"><span class="section-number">02</span><div><h2>Daily collection</h2>
+          <div class="section-heading"><span class="section-number">02</span><div><h2>Today’s collection</h2>
             <div aria-live="polite"><p id="collector-day-summary"></p>
               <div id="collector-day-total" class="collector-day-total" hidden>Total collected <strong id="collector-day-amount"></strong></div>
             </div>
@@ -194,6 +221,7 @@
               <option value="12m">Last 12 months</option><option value="all">All time</option>
               <option value="custom">Custom date range</option>
             </select></label>
+            <label class="field"><span>Installment type</span><select id="collector-history-frequency"><option value="">All installments</option><option value="daily">Daily</option><option value="monthly">Monthly</option></select></label>
             <div id="collector-history-custom-range" class="history-custom-range" hidden>
               <label class="field"><span>Date from</span><input id="collector-history-from" type="date"></label>
               <label class="field"><span>Date through</span><input id="collector-history-to" type="date"></label>
@@ -202,10 +230,22 @@
           </form>
           <p id="collector-history-count" class="history-count subtle" aria-live="polite"></p>
           <div id="collector-history-entries" class="entry-list"></div>
+          <nav id="collector-history-pagination" class="list-pagination" aria-label="Collector history pages" hidden>
+            <button class="button button-outline" type="button" data-page-step="-1">Previous</button>
+            <span data-page-status aria-live="polite"></span>
+            <button class="button button-outline" type="button" data-page-step="1">Next</button>
+          </nav>
           <div id="collector-history-error" class="message error" role="alert" hidden></div>
         </section>
         <div id="collector-message" class="message" role="status" hidden></div>
         <div id="collector-error" class="message" role="alert" hidden></div>
+        <dialog id="collector-payment-dialog" class="edit-dialog" aria-labelledby="collector-payment-title" aria-describedby="collector-payment-customer">
+          <div class="dialog-heading">
+            <div><h2 id="collector-payment-title">Add payment</h2><p id="collector-payment-customer" class="subtle"></p></div>
+            <button class="button button-quiet" data-close-dialog="collector-payment-dialog" type="button">Close</button>
+          </div>
+          <div id="collector-payment-form-container"></div>
+        </dialog>
       </section>
 
       <section id="subscriber-view" hidden>
@@ -222,6 +262,7 @@
         <section class="panel subscriber-filters">
           <div class="public-filter-grid subscriber-filter-grid">
             <label class="field"><span>Payment mode</span><select id="subscriber-mode-filter"><option value="">All modes</option><option value="cash">Cash</option><option value="online">Online</option><option value="unspecified">Unspecified</option></select></label>
+            <label class="field"><span>Installment type</span><select id="subscriber-history-frequency"><option value="">All installments</option><option value="daily">Daily</option><option value="monthly">Monthly</option></select></label>
             <label class="field"><span>Sort groups by</span><select id="subscriber-sort"><option value="date-desc">Date: newest first</option><option value="date-asc">Date: oldest first</option><option value="amount-desc">Total: high to low</option><option value="amount-asc">Total: low to high</option></select></label>
             <button id="clear-subscriber-filters" class="button button-outline" type="button">Clear filters</button>
           </div>
@@ -230,10 +271,10 @@
           <div class="section-heading"><span class="section-number">✦</span><div><h2>My contribution history</h2></div></div>
           <p id="subscriber-mode-total" class="history-count" aria-live="polite"></p>
           <div id="subscriber-entries" class="entry-list"></div>
-          <nav id="subscriber-pagination" class="subscriber-pagination" aria-label="Contribution history pages" hidden>
-            <button id="subscriber-page-previous" class="button button-outline" type="button">Previous</button>
-            <span id="subscriber-page-status" aria-live="polite"></span>
-            <button id="subscriber-page-next" class="button button-outline" type="button">Next</button>
+          <nav id="subscriber-pagination" class="list-pagination" aria-label="Contribution history pages" hidden>
+            <button data-page-step="-1" class="button button-outline" type="button">Previous</button>
+            <span data-page-status aria-live="polite"></span>
+            <button data-page-step="1" class="button button-outline" type="button">Next</button>
           </nav>
           <div id="subscriber-error" class="message error" role="alert" hidden></div>
         </section>
@@ -246,7 +287,7 @@
             </div>
             <form id="payment-report-form" class="form">
               <label class="field"><span>Amount paid</span><input id="payment-report-amount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" required></label>
-              <label class="field"><span>Payment date</span><input id="payment-report-date" type="date" required></label>
+              <label class="field"><span id="payment-report-date-label">Paid-for date</span><input id="payment-report-date" type="date" required></label>
               <label class="field"><span>UPI transaction reference / UTR</span><input id="payment-report-reference" maxlength="80" required></label>
               <button class="button button-primary full" type="submit">Report online payment</button>
             </form>
@@ -257,6 +298,15 @@
         <p class="disclaimer">UPI entries use the details you report. Check your UPI app for the bank’s payment confirmation.</p>
       </section>
 
+      <dialog id="agent-account-edit-dialog" class="edit-dialog agent-form-dialog" aria-labelledby="agent-account-edit-title" aria-describedby="agent-account-edit-description">
+        <div class="dialog-heading">
+          <div><h2 id="agent-account-edit-title"></h2><p id="agent-account-edit-description" class="subtle"></p></div>
+          <button class="button button-quiet" data-close-dialog="agent-account-edit-dialog" type="button">Close</button>
+        </div>
+        <div id="agent-account-edit-fields"></div>
+        <p id="agent-account-edit-error" class="message error" role="alert" hidden></p>
+      </dialog>
+
       <dialog id="subscriber-dialog" class="edit-dialog agent-form-dialog">
         <form id="subscriber-form" class="form">
           <div class="dialog-heading"><div><h2>Add a customer</h2><p class="subtle">Create a private login for a customer.</p></div><button class="button button-quiet" data-close-dialog="subscriber-dialog" type="button" aria-label="Close">Close</button></div>
@@ -264,6 +314,8 @@
           <label class="field"><span>Account code</span><input id="new-code" type="text" inputmode="numeric" pattern="[0-9]{4,24}" minlength="4" maxlength="24" placeholder="e.g. 001024" required><small>4–24 digits.</small></label>
           <label class="field"><span>Phone number <em>optional</em></span><input id="new-phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="+91 98765 43210"></label>
           <label class="field"><span>Investment type</span><input id="new-investment" maxlength="80" placeholder="e.g. Recurring deposit" required></label>
+          <label class="field"><span>Installment type</span><select id="new-installment-frequency"><option value="daily">Daily</option><option value="monthly">Monthly</option></select></label>
+          <label class="field"><span>Amount per installment (₹) <em>optional</em></span><input id="new-daily-installment" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal"><small>Reference for collectors.</small></label>
           <label class="field"><span>Customer PIN</span><input id="new-pin" type="password" inputmode="numeric" minlength="6" maxlength="12" placeholder="6-12 digits" required></label>
           <div id="subscriber-message" class="message" role="status" hidden></div>
           <div class="dialog-actions"><button class="button button-outline" data-close-dialog="subscriber-dialog" type="button">Cancel</button><button class="button button-primary" type="submit">Add customer</button></div>
@@ -288,7 +340,7 @@
           <label class="field"><span>Customer</span><select id="entry-subscriber" required><option value="">Choose account</option></select></label>
           <div class="form-row">
             <label class="field"><span>Amount</span><input id="entry-amount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" placeholder="0.00" required></label>
-            <label class="field"><span>Date</span><input id="entry-date" type="date" required></label>
+            <label class="field"><span id="entry-date-label">Paid-for date</span><input id="entry-date" type="date" required></label>
           </div>
           <label class="field"><span>Status</span><select id="entry-status" required><option value="Collected">Collected — pending submission</option><option value="Submitted">Submitted — agent verified</option></select></label>
           <label class="field"><span>Note <em>optional</em></span><input id="entry-note" maxlength="200" placeholder="Short reference"></label>
@@ -303,7 +355,7 @@
           <input id="edit-entry-id" type="hidden">
           <label class="field"><span>Customer</span><select id="edit-entry-subscriber" required></select></label>
           <label class="field"><span>Amount</span><input id="edit-entry-amount" type="number" min="0.01" step="0.01" required></label>
-          <label class="field"><span>Date</span><input id="edit-entry-date" type="date" required></label>
+          <label class="field"><span id="edit-entry-date-label">Paid-for date</span><input id="edit-entry-date" type="date" required></label>
           <label class="field"><span>Status</span><select id="edit-entry-status"><option>Collected</option><option>Submitted</option><option>PaymentReported</option><option>Voided</option></select></label>
           <label class="field"><span>Note</span><input id="edit-entry-note" maxlength="200"></label>
           <label class="field"><span>Payment reference</span><input id="edit-entry-reference" maxlength="80"></label>

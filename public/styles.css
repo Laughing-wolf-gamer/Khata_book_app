@@ -105,18 +105,18 @@ h2 { margin-bottom: 5px; font-size: 19px; line-height: 1.25; letter-spacing: -.4
 .workspace-tabs-agent { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .workspace-tabs .role-tab { display: flex; align-items: center; justify-content: center; }
 .history-filter { display: grid; grid-template-columns: minmax(170px, .7fr) minmax(0, 1.5fr) auto; align-items: end; gap: 10px; margin-bottom: 13px; }
-.agent-history-filter { grid-template-columns: minmax(150px, .7fr) minmax(180px, 1.2fr) minmax(210px, 1fr) auto; }
+.agent-history-filter { grid-template-columns: minmax(130px, .7fr) minmax(140px, 1fr) minmax(140px, .8fr) minmax(180px, 1fr) auto; }
 .agent-history-filter .history-custom-range { grid-column: 1 / -1; }
 .history-custom-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .history-amount-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-.collector-list-filter { grid-template-columns: minmax(180px, .7fr) minmax(220px, 1fr) auto; max-width: 760px; }
+.collector-list-filter { grid-template-columns: minmax(145px, .7fr) minmax(160px, 1fr) minmax(150px, .8fr) auto; max-width: 860px; }
 .history-count { margin: 0 0 10px; font-size: 12px; }
 .collector-day-list { display: grid; gap: 12px; }
 .collector-day-total { margin-top: 6px; color: var(--muted); font-size: 13px; }
 .collector-day-total strong { display: block; color: var(--ink); font-size: clamp(26px, 5vw, 36px); font-weight: 800; line-height: 1.15; }
 .collector-day-card { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
 .collector-ledger-entries { padding: 10px; }
-.subscriber-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
+.list-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
 .collector-day-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); background: #f8faf8; }
 .collector-day-heading strong { display: block; font-size: 13px; }
 .collector-day-heading small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
@@ -159,30 +159,27 @@ details[open] > summary.collector-day-heading > span:last-child::after { content
 .account-list-title { margin: 14px 0 8px; }
 .subscriber-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .account-card { min-width: 0; overflow: hidden; border: 1px solid #e9eee9; border-radius: 10px; background: white; }
-.account-card-summary { display: flex; min-height: 60px; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; cursor: pointer; list-style: none; }
-.account-card-summary::-webkit-details-marker { display: none; }
-.account-card-summary::after { content: "+"; color: var(--muted); font-size: 17px; line-height: 1; }
-.account-details[open] .account-card-summary::after { content: "-"; }
+.account-card-summary { display: flex; width: 100%; min-height: 60px; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.account-card-summary:focus-visible { outline-offset: -3px; }
 .account-card-title { display: block; min-width: 0; }
 .account-card-title strong { display: block; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .account-card-title small { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; }
 .account-card-summary .badge { flex: 0 0 auto; }
-.account-edit-form, .account-actions-row { margin-inline: 12px; }
 .account-edit-form { gap: 9px; }
 .account-edit-form .field input, .account-edit-form .field select { min-height: 38px; padding: 7px 9px; font-size: 12px; }
 .active-toggle { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
 .account-actions-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px; margin-top: 6px; margin-bottom: 10px; }
 .collector-subscriber-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; max-height: 68vh; overflow-y: auto; overscroll-behavior: contain; padding: 1px 4px 1px 1px; align-content: start; }
 .collector-subscriber-row { min-width: 0; overflow: hidden; border: 1px solid #e5ebe6; border-radius: 9px; background: white; }
-.collector-subscriber-summary { display: flex; min-height: 56px; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; cursor: pointer; list-style: none; }
-.collector-subscriber-summary::-webkit-details-marker { display: none; }
+.collector-subscriber-summary { display: flex; min-height: 56px; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; }
+button.collector-subscriber-summary { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+button.collector-subscriber-summary:focus-visible { outline-offset: -3px; }
 .collector-subscriber-heading { display: block; min-width: 0; }
 .collector-subscriber-heading strong { display: block; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .collector-subscriber-heading small { display: block; overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .collector-row-action { flex: 0 0 auto; color: var(--green); font-size: 10px; font-weight: 720; white-space: nowrap; }
 .collector-row-action span { display: inline-grid; width: 17px; height: 17px; place-items: center; margin-left: 3px; border-radius: 50%; background: var(--green-soft); }
-.collector-subscriber-row[open] .collector-row-action span { transform: rotate(45deg); }
-.collector-entry-form { gap: 9px; padding: 10px; border-top: 1px solid #edf1ed; }
+.collector-entry-form { gap: 12px; }
 .collector-entry-fields { display: grid; grid-template-columns: 1.15fr 1fr .8fr; gap: 8px; }
 .collector-entry-fields .field input, .collector-entry-fields .field select { min-height: 38px; padding: 7px 8px; font-size: 12px; }
 .collector-entry-footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
@@ -195,7 +192,7 @@ details[open] > summary.collector-day-heading > span:last-child::after { content
 .balance-bottom { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 9px; padding-top: 13px; border-top: 1px solid #ffffff38; color: #e0f0e5; font-size: 12px; }
 .subscriber-filters { margin-top: 14px; padding: 17px; }
 .public-filter-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; gap: 10px; }
-.subscriber-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+.subscriber-filter-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
 .history-panel { margin-top: 15px; }
 .upi-layout { display: grid; grid-template-columns: minmax(180px, .8fr) 1.2fr; align-items: start; gap: 20px; }
 .upi-qr-wrap { display: grid; justify-items: center; gap: 8px; padding: 15px; border: 1px solid var(--line); border-radius: 12px; background: white; text-align: center; }
