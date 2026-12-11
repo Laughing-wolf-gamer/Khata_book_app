@@ -741,6 +741,43 @@ function createApp(options = {}) {
     response.json(balance);
   }));
 
+  app.get('/api/collector/customers/:id/daily-balance', requireAuth, requireCollector, asyncRoute(async (request, response) => {
+    if (!mongoose.isValidObjectId(request.params.id)) throw new HttpError(404, 'Customer was not found.');
+    const entryDate = paidForDate(request.query.date, 'daily');
+    const subscriberId = new mongoose.Types.ObjectId(request.params.id);
+    const balance = await models.CollectionDay.db.transaction(async (session) => {
+      const customer = await models.Subscriber.findOne({ _id: subscriberId, role: 'subscriber', active: true })
+        .select('dailyInstallmentCents').session(session).lean();
+      if (!customer) throw new HttpError(404, 'Customer was not found.');
+
+      const payment = { subscriberId, entryDate, installmentFrequency: { $ne: 'monthly' } };
+      const [posted] = await models.LedgerEntry.aggregate([
+        { $match: { ...payment, source: 'collector', deletedAt: null } },
+        { $match: { $expr: { $in: [{ $arrayElemAt: ['$statusHistory.status', -1] }, ['Collected', 'Submitted']] } } },
+        { $group: { _id: null, totalCents: { $sum: '$amountCents' } } }
+      ]).session(session);
+      const [draft] = await models.CollectionDay.aggregate([
+        { $match: { postedAt: null, entries: { $elemMatch: payment } } },
+        { $unwind: '$entries' },
+        { $match: {
+          'entries.subscriberId': subscriberId,
+          'entries.entryDate': entryDate,
+          'entries.installmentFrequency': { $ne: 'monthly' }
+        } },
+        { $group: { _id: null, totalCents: { $sum: '$entries.amountCents' } } }
+      ]).session(session);
+
+      const referenceCents = customer.dailyInstallmentCents ?? null;
+      const postedCents = posted?.totalCents || 0;
+      const draftCents = draft?.totalCents || 0;
+      return {
+        referenceCents, postedCents, draftCents,
+        remainingCents: referenceCents == null ? null : Math.max(0, referenceCents - postedCents - draftCents)
+      };
+    }, { readConcern: { level: 'snapshot' } });
+    response.json(balance);
+  }));
+
   function collectionDayFilter(request) {
     const date = request.params.date;
     if (!validDate(date)) throw new HttpError(400, 'Choose a valid collection date.');
@@ -756,8 +793,8 @@ function createApp(options = {}) {
     if (!mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(subscriberId)) {
       throw new HttpError(400, 'Choose a valid customer.');
     }
-    if (day.date > today || (typeof entryDate === 'string' && /^\d{4}-\d{2}/.test(entryDate) && entryDate.slice(0, 7) > today.slice(0, 7))) {
-      throw new HttpError(400, 'Collection and payment dates cannot be in the future.');
+    if (day.date > today) {
+      throw new HttpError(400, 'Collection date cannot be in the future.');
     }
     if (note.length > 200) throw new HttpError(400, 'Note must be 200 characters or fewer.');
     if (paymentMode !== undefined && !PAYMENT_MODES.includes(paymentMode)) {
@@ -790,23 +827,10 @@ function createApp(options = {}) {
       const installmentFrequency = existing && String(existing.subscriberId) === subscriberId
         ? existing.installmentFrequency || 'daily' : customer.installmentFrequency || 'daily';
       const date = paidForDate(entryDate, installmentFrequency);
-      if (date > today) throw new HttpError(400, 'Collection and payment dates cannot be in the future.');
-      const payment = { subscriberId, entryDate: date };
-      if (installmentFrequency === 'daily') {
-        const duplicateDraft = await models.CollectionDay.exists({
-          postedAt: null,
-          $or: [
-            { _id: { $ne: draft._id }, entries: { $elemMatch: payment } },
-            { _id: draft._id, entries: { $elemMatch: { ...payment, _id: { $ne: id } } } }
-          ]
-        }).session(session);
-        const duplicatePosted = await models.LedgerEntry.exists({
-          ...payment, source: 'collector', deletedAt: null
-        }).session(session);
-        if (duplicateDraft || duplicatePosted) {
-          throw new HttpError(409, 'A payment for this customer and paid-for date is already drafted or posted.');
-        }
+      if (installmentFrequency === 'monthly' && date > today) {
+        throw new HttpError(400, 'Monthly payment dates cannot be in the future.');
       }
+      const payment = { subscriberId, entryDate: date };
 
       const row = { ...payment, installmentFrequency, subscriberName: customer.name, subscriberCode: customer.code, amountCents, note };
       if (paymentMode !== undefined) row.paymentMode = paymentMode;
@@ -842,8 +866,9 @@ function createApp(options = {}) {
       if (!day?.entries.length) throw new HttpError(400, 'Add a collection before posting.');
       const now = new Date();
       const today = collectionCalendar.format(now);
-      if (day.date > today || day.entries.some((entry) => entry.entryDate > today)) {
-        throw new HttpError(400, 'Collection and payment dates cannot be in the future.');
+      if (day.date > today || day.entries.some((entry) =>
+        entry.installmentFrequency === 'monthly' && entry.entryDate > today)) {
+        throw new HttpError(400, 'Collection or monthly payment dates cannot be in the future.');
       }
       await models.CollectionDay.updateOne(filter, { $set: { postedAt: now } }, { session });
       await models.LedgerEntry.insertMany(day.entries.map((entry) => ({
@@ -853,7 +878,6 @@ function createApp(options = {}) {
         collectorId: day.collectorId,
         source: 'collector',
         collectionDay: day.date,
-        ...(entry.installmentFrequency !== 'monthly' ? { collectionKey: `${entry.subscriberId}:${entry.entryDate}` } : {}),
         entryDate: entry.entryDate,
         installmentFrequency: entry.installmentFrequency,
         amountCents: entry.amountCents,
@@ -1221,25 +1245,10 @@ function createApp(options = {}) {
       if (reference.length > 80) throw new HttpError(400, 'Payment reference must be 80 characters or fewer.');
       set.paymentReference = reference;
     }
-    if (existingEntry.source === 'collector' && existingEntry.collectorId && existingEntry.installmentFrequency !== 'monthly' &&
-        (set.subscriberId !== undefined || set.entryDate !== undefined)) {
-      const subscriberId = String(set.subscriberId || existingEntry.subscriberId);
-      const entryDate = String(set.entryDate || existingEntry.entryDate);
-      const conflictingCollection = await models.LedgerEntry.findOne({
-        _id: { $ne: request.params.id },
-        subscriberId,
-        source: 'collector',
-        entryDate,
-        deletedAt: null
-      }).select('_id').lean();
-      if (conflictingCollection) {
-        throw new HttpError(409, 'A collection is already recorded for this customer on this date.');
-      }
-      set.collectionKey = `${subscriberId}:${entryDate}`;
-    }
     const update = {};
     if (Object.keys(set).length) update.$set = set;
-    if (existingEntry.installmentFrequency === 'monthly' && (set.subscriberId !== undefined || set.entryDate !== undefined)) {
+    if (existingEntry.source === 'collector' && existingEntry.collectorId &&
+        (existingEntry.installmentFrequency !== 'monthly' || set.subscriberId !== undefined || set.entryDate !== undefined)) {
       update.$unset = { collectionKey: 1 };
     }
     if (body.status !== undefined) {
@@ -1248,19 +1257,11 @@ function createApp(options = {}) {
       update.$push = { statusHistory: { status, changedAt: new Date() } };
     }
     if (!Object.keys(update).length) throw new HttpError(400, 'Choose at least one field to update.');
-    let result;
-    try {
-      result = await models.LedgerEntry.updateOne(
-        { _id: request.params.id, deletedAt: null },
-        update,
-        { runValidators: true }
-      );
-    } catch (error) {
-      if (error.code === 11000 && set.collectionKey) {
-        throw new HttpError(409, 'A collection is already recorded for this customer on this date.');
-      }
-      throw error;
-    }
+    const result = await models.LedgerEntry.updateOne(
+      { _id: request.params.id, deletedAt: null },
+      update,
+      { runValidators: true }
+    );
     if (!result.matchedCount) throw new HttpError(404, 'Contribution was not found.');
     response.json({ ok: true });
   }));

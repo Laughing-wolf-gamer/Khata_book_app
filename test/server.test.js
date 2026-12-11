@@ -201,13 +201,27 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   const collectionBody = { subscriberId, amount: '25.50', entryDate: '2026-12-01', note: 'Cash collected', paymentMode: 'cash' };
   assert.equal((await saveDraft(collectionId, { ...collectionBody, paymentMode: 'other' })).response.status, 400);
   assert.equal((await saveDraft(collectionId, collectionBody)).response.status, 200);
-  const duplicateDraft = await saveDraft(String(new mongoose.Types.ObjectId()), collectionBody);
-  assert.equal(duplicateDraft.response.status, 409, duplicateDraft.body.error);
-  assert.equal((await request(`/api/collector/days/2026-12-02/entries/${new mongoose.Types.ObjectId()}`, {
+  const partialDraftId = String(new mongoose.Types.ObjectId());
+  const partialDraft = await saveDraft(partialDraftId, { ...collectionBody, amount: '5.00' });
+  assert.equal(partialDraft.response.status, 200, partialDraft.body.error);
+  const dailyBalanceUrl = `/api/collector/customers/${subscriberId}/daily-balance`;
+  const dailyBalance = (date) => request(`${dailyBalanceUrl}?date=${date}`, { authorization: collectorAuth });
+  assert.deepEqual((await dailyBalance('2026-12-01')).body, {
+    referenceCents: 3050, postedCents: 0, draftCents: 3050, remainingCents: 0
+  });
+  assert.equal((await request(`${dayUrl}/entries/${partialDraftId}`, {
+    method: 'DELETE', authorization: collectorAuth
+  })).response.status, 200);
+  const otherCollectorDraftId = String(new mongoose.Types.ObjectId());
+  assert.equal((await request(`/api/collector/days/2026-12-02/entries/${otherCollectorDraftId}`, {
     method: 'PUT',
     authorization: `Bearer ${secondCollectorLogin.body.sessionToken}`,
     body: collectionBody
-  })).response.status, 409);
+  })).response.status, 200);
+  assert.equal((await request(`/api/collector/days/2026-12-02/entries/${otherCollectorDraftId}`, {
+    method: 'DELETE',
+    authorization: `Bearer ${secondCollectorLogin.body.sessionToken}`
+  })).response.status, 200);
   assert.equal((await saveDraft(collectionId, collectionBody)).response.status, 200);
   assert.equal((await saveDraft(secondId, {
     subscriberId, amount: '12.00', entryDate: '2026-11-29', paymentMode: 'online'
@@ -221,12 +235,18 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   const removablePayment = { subscriberId: otherSubscriberId, amount: '3.00', entryDate: '2026-12-01' };
   const [firstDraft, secondDraft] = await Promise.all([
     saveDraft(removableId, removablePayment),
-    request(`${dayUrl}/entries/${competingId}`, { method: 'PUT', authorization: competingAuth, body: removablePayment })
+    request(`${dayUrl}/entries/${competingId}`, {
+      method: 'PUT',
+      authorization: competingAuth,
+      body: { ...removablePayment, entryDate: '2026-11-30' }
+    })
   ]);
-  assert.deepEqual([firstDraft.response.status, secondDraft.response.status].sort(), [200, 409]);
-  const firstDraftWon = firstDraft.response.status === 200;
-  assert.equal((await request(`${dayUrl}/entries/${firstDraftWon ? removableId : competingId}`, {
-    method: 'DELETE', authorization: firstDraftWon ? collectorAuth : competingAuth
+  assert.deepEqual([firstDraft.response.status, secondDraft.response.status], [200, 200]);
+  assert.equal((await request(`${dayUrl}/entries/${removableId}`, {
+    method: 'DELETE', authorization: collectorAuth
+  })).response.status, 200);
+  assert.equal((await request(`${dayUrl}/entries/${competingId}`, {
+    method: 'DELETE', authorization: competingAuth
   })).response.status, 200);
   assert.deepEqual((await request(agentHistoryUrl, { cookie: agentCookie })).body.collections, []);
   assert.equal((await request(agentHistoryUrl, { authorization: collectorAuth })).response.status, 403);
@@ -332,16 +352,27 @@ test('agent, collector, subscriber, and UPI-report permissions are isolated', as
   })).response.status, 409);
 
   const laterDay = '/api/collector/days/2026-12-02';
-  assert.equal((await request(`${laterDay}/entries/${new mongoose.Types.ObjectId()}`, {
+  const laterDayEntryId = String(new mongoose.Types.ObjectId());
+  assert.equal((await request(`${laterDay}/entries/${laterDayEntryId}`, {
     method: 'PUT', authorization: collectorAuth, body: collectionBody
-  })).response.status, 409);
+  })).response.status, 200);
+  assert.equal((await request(`${laterDay}/entries/${laterDayEntryId}`, {
+    method: 'DELETE', authorization: collectorAuth
+  })).response.status, 200);
   const laterDashboard = await request('/api/collector/dashboard?date=2026-12-02', { authorization: collectorAuth });
   assert.deepEqual(laterDashboard.body.transactions, []);
 
   const future = '2999-01-01';
-  assert.equal((await saveDraft(String(new mongoose.Types.ObjectId()), {
-    ...collectionBody, entryDate: future
-  })).response.status, 400);
+  const futureEntryId = String(new mongoose.Types.ObjectId());
+  assert.equal((await request(`${laterDay}/entries/${futureEntryId}`, {
+    method: 'PUT',
+    authorization: collectorAuth,
+    body: { ...collectionBody, entryDate: future }
+  })).response.status, 200);
+  assert.equal((await dailyBalance(future)).body.remainingCents, 500);
+  assert.equal((await request(`${laterDay}/entries/${futureEntryId}`, {
+    method: 'DELETE', authorization: collectorAuth
+  })).response.status, 200);
   assert.equal((await request(`/api/collector/days/${future}/entries/${new mongoose.Types.ObjectId()}`, {
     method: 'PUT', authorization: collectorAuth, body: collectionBody
   })).response.status, 400);

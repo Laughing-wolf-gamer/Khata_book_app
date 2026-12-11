@@ -589,10 +589,10 @@
     const frequency = entry ? entry.installmentFrequency : customer?.installmentFrequency;
     const monthly = frequency === 'monthly';
     return `
-      ${monthly ? '<p data-monthly-balance aria-live="polite"></p>' : `<p class="subtle"><strong>Daily installment</strong>${customer?.dailyInstallmentCents == null ? '' : ` · ${formatAmount(customer.dailyInstallmentCents)} reference`}</p>`}
+      <p class="installment-balance" data-installment-balance aria-live="polite"></p>
       <div class="collector-entry-fields">
         <label class="field"><span>Amount collected</span><input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" inputmode="decimal" value="${entry ? (entry.amountCents / 100).toFixed(2) : ''}" required></label>
-        <label class="field"><span>${monthly ? 'Paid-for month' : 'Paid-for date'}</span><input name="entryDate" type="${monthly ? 'month' : 'date'}" value="${escapeHtml(formatInstallmentPeriod(entry?.entryDate || date, frequency))}" max="${formatInstallmentPeriod(collectionToday(), frequency)}" required></label>
+        <label class="field"><span>${monthly ? 'Paid-for month' : 'Paid-for date'}</span><input name="entryDate" type="${monthly ? 'month' : 'date'}" value="${escapeHtml(formatInstallmentPeriod(entry?.entryDate || date, frequency))}"${monthly ? ` max="${formatInstallmentPeriod(collectionToday(), frequency)}"` : ''} required></label>
         <label class="field"><span>Payment mode</span><select name="paymentMode" required>
           <option value="">Choose payment mode</option>
           <option value="cash"${entry?.paymentMode === 'cash' ? ' selected' : ''}>Cash</option>
@@ -734,7 +734,7 @@
 
   function bindCollectionForm(form, date, entryId) {
     let id = entryId;
-    const balance = form.querySelector('[data-monthly-balance]');
+    const balance = form.querySelector('[data-installment-balance]');
     const period = form.elements.namedItem('entryDate');
     const saved = form.querySelector('[data-collection-saved]');
     form.addEventListener('submit', async (event) => {
@@ -762,16 +762,22 @@
     let version = 0;
     async function refreshBalance() {
       const requestVersion = ++version;
-      const month = period.value;
+      const periodValue = period.value;
       balance.textContent = '';
-      if (!month || !period.checkValidity()) return;
+      if (!periodValue || !period.checkValidity()) return;
       balance.textContent = 'Loading…';
       try {
-        const data = await api(`/api/collector/customers/${encodeURIComponent(form.dataset.subscriberId)}/monthly-balance?month=${encodeURIComponent(month)}`);
+        const monthly = period.type === 'month';
+        const query = monthly ? `month=${encodeURIComponent(periodValue)}` : `date=${encodeURIComponent(periodValue)}`;
+        const data = await api(`/api/collector/customers/${encodeURIComponent(form.dataset.subscriberId)}/${monthly ? 'monthly' : 'daily'}-balance?${query}`);
         if (requestVersion !== version) return;
-        const total = data.referenceCents == null ? '—' : formatAmount(data.referenceCents);
+        if (data.referenceCents == null) {
+          balance.textContent = 'No installment reference amount is set.';
+          return;
+        }
+        const total = formatAmount(data.referenceCents);
         const collected = formatAmount(data.postedCents + data.draftCents);
-        balance.textContent = `Collected / Total: ${collected} / ${total}`;
+        balance.textContent = `Amount left to pay: ${formatAmount(data.remainingCents)} · ${collected} of ${total} collected`;
       } catch (error) {
         if (requestVersion === version) balance.textContent = error.message;
       }
