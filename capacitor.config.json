@@ -3,6 +3,7 @@
   "appName": "PO-Agent collection app",
   "webDir": "public",
   "server": {
+    "url": "https://khata-book-app-ogrh.onrender.com",
     "androidScheme": "https"
   }
 }
